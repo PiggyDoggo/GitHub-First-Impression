@@ -1,2 +1,3 @@
 include RESPONSIBLE_USE.md
 include CHANGELOG.md
+recursive-include docs *.md

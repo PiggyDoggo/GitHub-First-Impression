@@ -4,6 +4,51 @@ from __future__ import annotations
 from .models import Analysis, ScoreItem, ScoreResult
 
 
+CATEGORY_IDS = {
+    "Project description & positioning": "project_positioning",
+    "README readability": "readme_readability",
+    "Installation & usage": "installation_usage",
+    "Project trust": "trust_signals",
+    "Release & maintenance": "release_maintenance",
+}
+
+CHECK_IDS = {
+    "description_present": "repository_description_present",
+    "description_clear": "repository_description_clear",
+    "topics": "repository_topics_present",
+    "homepage": "repository_homepage_present",
+    "readme": "readme_present",
+    "readme_structure": "readme_has_heading_structure",
+    "readme_adequate": "readme_has_adequate_length",
+    "readme_code": "readme_has_code_block",
+    "readme_image": "readme_has_image",
+    "readme_links": "readme_has_links",
+    "readme_license": "readme_has_license_guidance",
+    "readme_contributing": "readme_has_contribution_guidance",
+    "readme_install": "readme_has_installation_section",
+    "install_command": "readme_has_copyable_install_command",
+    "readme_usage": "readme_has_usage_section",
+    "minimal_example": "readme_has_minimal_example",
+    "license": "license_file_present",
+    "contributing": "contributing_file_present",
+    "tests": "tests_present",
+    "workflows": "ci_workflow_present",
+    "security": "security_policy_present",
+    "code_of_conduct": "code_of_conduct_present",
+    "issue_template": "issue_template_present",
+    "pr_template": "pull_request_template_present",
+    "changelog": "changelog_present",
+    "docs": "docs_directory_present",
+    "examples": "examples_directory_present",
+    "release": "release_present",
+    "tags": "version_tag_present",
+    "recently_updated": "recent_push_activity",
+    "not_archived": "repository_not_archived",
+    "dependencies": "dependency_file_present",
+    "build_config": "build_configuration_present",
+}
+
+
 SCORE_RULES: dict[str, tuple[ScoreItem, ...]] = {
     "Project description & positioning": (
         ScoreItem("description_present", "Repository has a description", 5),
@@ -51,6 +96,8 @@ SCORE_RULES: dict[str, tuple[ScoreItem, ...]] = {
 }
 
 assert sum(item.points for rules in SCORE_RULES.values() for item in rules) == 100
+assert set(CATEGORY_IDS) == set(SCORE_RULES)
+assert {item.key for rules in SCORE_RULES.values() for item in rules} == set(CHECK_IDS)
 
 
 def score(analysis: Analysis) -> ScoreResult:

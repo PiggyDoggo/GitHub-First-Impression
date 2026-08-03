@@ -13,6 +13,7 @@ class RepositoryData:
     paths: list[str]
     has_release: bool
     has_tags: bool
+    tree_truncated: bool = False
 
 
 @dataclass
@@ -35,4 +36,3 @@ class ScoreResult:
     grade: str
     categories: dict[str, tuple[int, int]]
     awarded: dict[str, int]
-

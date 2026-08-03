@@ -4,6 +4,8 @@ GitHub First Impression is a deterministic, rule-based command-line audit for pu
 
 It reviews repository presentation, README structure, installation and usage guidance, trust signals, releases, and maintenance indicators through GitHub's official REST API.
 
+It can also act as a deterministic external quality gate after a coding agent pushes its work. Stable JSON output and process exit codes let automation distinguish a passing audit, a score below a configured threshold, and a tool error.
+
 > **Important:** The score is a documentation and repository-presentation heuristic. It is not a code-quality, security, popularity, or maintainability guarantee.
 
 ## What it does
@@ -52,7 +54,54 @@ The module entry point is equivalent:
 python -m github_first_impression https://github.com/owner/repository
 ```
 
-The command prints a summary and creates `first-impression-report.md`. Select another report path with `--output PATH`.
+In the default text mode, the command prints a summary and creates `first-impression-report.md`. Select another report path with `--output PATH`, or use `--output -` to print only the terminal summary without writing Markdown.
+
+## Using as an Agent Quality Gate
+
+Request machine-readable output with:
+
+```bash
+github-first-impression \
+  https://github.com/owner/repository \
+  --format json
+```
+
+Set a deterministic minimum score from 0 to 100 with `--fail-under`:
+
+```bash
+github-first-impression \
+  https://github.com/owner/repository \
+  --format json \
+  --fail-under 75
+```
+
+The command exits with `0` when the analysis passes, `1` when analysis succeeds but the score is below the configured threshold, and `2` for invalid input, API failures, network failures, or other tool errors. JSON mode writes exactly one JSON document to stdout; diagnostics are written to stderr.
+
+JSON mode has no Markdown side effect by default, so it is safe in read-only CI workspaces and parallel Agent jobs. `artifacts.markdown_report` is `null`. Add `--output report.md` only when a Markdown artifact is wanted. `--output -` explicitly disables Markdown in either output format.
+
+A shell workflow can preserve the structured result and handle each outcome separately:
+
+```bash
+set +e
+github-first-impression "$REPOSITORY_URL" \
+  --format json \
+  --fail-under 75 \
+  > audit.json
+exit_code=$?
+set -e
+
+case "$exit_code" in
+  0) echo "Quality gate passed" ;;
+  1) echo "Quality gate failed; inspect audit.json" ;;
+  2) echo "Audit tool error; inspect audit.json and stderr" ;;
+esac
+```
+
+The `set +e` section preserves exit code `1` in scripts that otherwise use `set -e`.
+
+Agents should not act on the total score alone. Read the stable rule IDs in `categories[].checks`, address `blocking_issues`, review `warnings`, push the fixes, and run the audit again. Blocking issues are only the highest-priority score deficits, not proof of an absolute defect and not a promise that fixing them alone will pass the threshold. Warning `source` distinguishes repository observations from analysis limitations. This is an external presentation and documentation heuristic—not a guarantee of code correctness, security, maintainability, or legal compliance.
+
+The JSON contract is documented in [docs/json-output.md](docs/json-output.md).
 
 ### Optional GitHub token
 
@@ -134,6 +183,7 @@ The score is most useful as a checklist for repository maintainers. It should no
 - GitHub's open issue count can include open pull requests.
 - Anonymous API access has a lower rate limit. The client stops on a rate-limit response and does not retry, change identity, or fall back to HTML access.
 - Private repositories are intentionally unsupported.
+- JSON schema `1.0` describes repository presentation signals only; it does not make source-code assertions.
 
 ## Responsible Use
 
