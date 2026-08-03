@@ -32,6 +32,10 @@ class ToolError(Exception):
         return self.message
 
 
+class GitHubError(ToolError):
+    """A normalized error from the official GitHub REST API boundary."""
+
+
 def error_from_exception(exc: BaseException) -> ToolError:
     if isinstance(exc, ToolError):
         return exc

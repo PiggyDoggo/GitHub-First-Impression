@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,7 +11,7 @@ import pytest
 from github_first_impression import __version__
 from github_first_impression.analyzer import analyze
 from github_first_impression.cli import main
-from github_first_impression.github_client import GitHubError
+from github_first_impression.errors import GitHubError
 from github_first_impression.models import RepositoryData
 from github_first_impression.scoring import CATEGORY_IDS, CHECK_IDS, SCORE_RULES, score
 from github_first_impression.serialization import success_document
@@ -149,11 +150,56 @@ def test_debug_traceback_stays_on_stderr_and_redacts_token(capsys, tmp_path):
     secret = "secret-token-for-debug"
     error = RuntimeError(secret)
     code, captured, _ = invoke(capsys, tmp_path, "--format", "json", "--debug", "--token", secret, raised=error)
+    document = json.loads(captured.out)
     assert code == 2
-    json.loads(captured.out)
+    assert document["error"]["code"] == "unexpected_error"
+    assert document["error"]["retryable"] is False
     assert "Traceback" not in captured.out
     assert secret not in captured.out + captured.err
     assert "[REDACTED]" in captured.err
+
+
+class TimeoutResponse:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return None
+
+    def read(self, *args, **kwargs):
+        raise TimeoutError("The read operation timed out")
+
+
+def test_response_read_timeout_is_retryable_network_error(monkeypatch, capsys, tmp_path):
+    secret = "timeout-test-token"
+    monkeypatch.setenv("GITHUB_TOKEN", secret)
+    monkeypatch.chdir(tmp_path)
+    with patch("urllib.request.urlopen", return_value=TimeoutResponse()):
+        code = main([
+            "https://github.com/langflow-ai/langflow",
+            "--format", "json", "--output", "-", "--debug",
+        ])
+    captured = capsys.readouterr()
+    document = json.loads(captured.out)
+    assert code == 2
+    assert document["error"]["code"] == "github_network_error"
+    assert document["error"]["retryable"] is True
+    assert document["error"]["code"] != "unexpected_error"
+    assert "Could not connect to GitHub" in captured.err
+    assert "Traceback" in captured.err
+    assert secret not in captured.out + captured.err
+    assert not (tmp_path / "-").exists()
+    assert not (tmp_path / "first-impression-report.md").exists()
+
+
+def test_url_error_remains_retryable_network_error(capsys):
+    with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        code = main(["https://github.com/acme/widget", "--format", "json", "--output", "-"])
+    captured = capsys.readouterr()
+    document = json.loads(captured.out)
+    assert code == 2
+    assert document["error"]["code"] == "github_network_error"
+    assert document["error"]["retryable"] is True
 
 
 def test_text_mode_and_verbose_remain_compatible(capsys, tmp_path):

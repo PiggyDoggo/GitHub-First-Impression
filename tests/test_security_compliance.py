@@ -7,8 +7,10 @@ from unittest.mock import patch
 import pytest
 
 import github_first_impression.cli as cli
+import github_first_impression.github_client as github_client
 from github_first_impression.analyzer import analyze
-from github_first_impression.github_client import API_ORIGIN, GitHubClient, GitHubError
+from github_first_impression.errors import GitHubError
+from github_first_impression.github_client import API_ORIGIN, GitHubClient
 from github_first_impression.models import RepositoryData
 from github_first_impression.report import render_markdown
 from github_first_impression.scoring import score
@@ -20,6 +22,15 @@ class JsonResponse(io.BytesIO):
 
     def __exit__(self, *args):
         self.close()
+
+
+def test_github_error_has_one_canonical_runtime_identity():
+    assert github_client.GitHubError is GitHubError
+    error = GitHubError("github_network_error", "offline", True, {"phase": "read"})
+    assert error.code == "github_network_error"
+    assert error.message == "offline"
+    assert error.retryable is True
+    assert error.details == {"phase": "read"}
 
 
 def response(payload):
