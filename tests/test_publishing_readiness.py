@@ -1,5 +1,9 @@
+import re
 import tomllib
 from pathlib import Path
+
+from github_first_impression import __version__
+from github_first_impression.serialization import SCHEMA_VERSION
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,8 +33,8 @@ def test_testpypi_workflow_contract():
     assert "id-token: write" in workflow
     assert "needs: build" in workflow
     assert workflow.index("python -m pytest") < workflow.index("python -m build")
-    assert "actions/upload-artifact@v4" in workflow
-    assert "actions/download-artifact@v4" in workflow
+    assert "actions/upload-artifact@v7" in workflow
+    assert "actions/download-artifact@v8" in workflow
     assert "pypa/gh-action-pypi-publish@release/v1" in workflow
     assert_no_long_lived_credentials(workflow)
 
@@ -49,6 +53,7 @@ def test_pypi_workflow_contract():
     assert "github.event.release.draft == false" in workflow
     assert "github.event.release.prerelease == false" in workflow
     assert "startsWith(github.event.release.tag_name, 'v')" in workflow
+    assert "ref: ${{ github.event.release.tag_name }}" in workflow
     assert 'test "${RELEASE_TAG}" = "v${PACKAGE_VERSION}"' in workflow
     assert "pypa/gh-action-pypi-publish@release/v1" in workflow
     assert_no_long_lived_credentials(workflow)
@@ -77,9 +82,38 @@ def test_publishing_documentation_has_exact_trusted_publisher_values():
 
 def test_readme_does_not_claim_pypi_install_is_available():
     readme = read(ROOT / "README.md")
-    assert "PyPI publishing is being prepared" in readme
+    assert "Trusted Publishing has been verified on TestPyPI" in readme
+    assert "The first production PyPI release is being prepared" in readme
     assert "pip install github-first-impression" not in readme
     assert "docs/publishing.md" in readme
+
+
+def test_release_version_schema_and_changelog():
+    assert __version__ == "0.2.1"
+    assert SCHEMA_VERSION == "1.0"
+    changelog = read(ROOT / "CHANGELOG.md")
+    assert "## 0.2.1" in changelog
+    assert "0.2.1 has been published" not in changelog
+
+
+def test_workflows_use_supported_official_actions():
+    allowed = {
+        "actions/checkout@v7",
+        "actions/setup-python@v7",
+        "actions/upload-artifact@v7",
+        "actions/download-artifact@v8",
+        "pypa/gh-action-pypi-publish@release/v1",
+    }
+    old_actions = {
+        "actions/checkout@v4",
+        "actions/setup-python@v5",
+        "actions/upload-artifact@v4",
+        "actions/download-artifact@v4",
+    }
+    for path in (ROOT / ".github/workflows").glob("*.yml"):
+        actions = set(re.findall(r"uses:\s*([^\s]+)", read(path)))
+        assert actions <= allowed
+        assert actions.isdisjoint(old_actions)
 
 
 def test_twine_is_development_only():

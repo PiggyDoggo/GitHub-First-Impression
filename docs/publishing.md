@@ -24,13 +24,13 @@ Create matching GitHub Environments named `testpypi` and `pypi` in the repositor
 
 `publish-testpypi.yml` is manual only. After this workflow exists on the default branch and the TestPyPI pending publisher is configured, an authorized maintainer can open the repository's Actions page, choose **Publish to TestPyPI**, select **Run workflow**, and confirm the intended branch. The build job tests, builds, and checks distributions before the isolated publish job obtains an OIDC identity.
 
-This preparation does not run that workflow and does not upload version 0.2.0.
+Trusted Publishing was verified by publishing version 0.2.0 to TestPyPI and installing it in a clean environment. Do not run the workflow again for 0.2.0 because package-index release files are immutable.
 
 ## Production PyPI workflow
 
 `publish-pypi.yml` runs only when a future, non-draft, non-prerelease GitHub Release with a `v`-prefixed tag is published. It checks out that exact tag and requires the tag without `v` to equal the package version. The already published GitHub Release v0.2.0 predates this workflow and will not trigger it retroactively.
 
-Configure the PyPI pending publisher before publishing the first intended PyPI version. Do not edit, recreate, or retrigger the existing v0.2.0 Release for this purpose.
+The PyPI pending publisher must be configured before publishing the first intended production version. Do not edit, recreate, or retrigger the existing v0.2.0 Release for this purpose. A future v0.2.1 Release can trigger the production workflow after its release preparation is merged.
 
 ## Immutable versions
 
