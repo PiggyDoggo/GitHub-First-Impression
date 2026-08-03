@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "github-first-impression"
+version = "0.1.0"
+description = "A deterministic first-impression audit for public GitHub repositories"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "GitHub First Impression contributors" }]
+keywords = ["github", "repository", "readme", "audit", "cli"]
+classifiers = [
+  "Programming Language :: Python :: 3.12",
+  "Environment :: Console",
+]
+
+[project.scripts]
+github-first-impression = "github_first_impression.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

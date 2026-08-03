@@ -1,0 +1,113 @@
+import io
+import json
+import urllib.error
+from email.message import Message
+from unittest.mock import patch
+
+import pytest
+
+import github_first_impression.cli as cli
+from github_first_impression.analyzer import analyze
+from github_first_impression.github_client import API_ORIGIN, GitHubClient, GitHubError
+from github_first_impression.models import RepositoryData
+from github_first_impression.report import render_markdown
+from github_first_impression.scoring import score
+
+
+class JsonResponse(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+
+def response(payload):
+    return JsonResponse(json.dumps(payload).encode())
+
+
+def http_error(code, headers=None):
+    return urllib.error.HTTPError(
+        f"{API_ORIGIN}/repos/acme/widget", code, "failure", headers or Message(), None
+    )
+
+
+def test_cli_token_takes_priority_over_environment(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "environment-secret")
+    assert cli.resolve_token("command-secret") == "command-secret"
+
+
+def test_environment_token_enters_authorization_header(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "environment-secret")
+    with patch("urllib.request.urlopen", return_value=response({})) as mocked:
+        GitHubClient(token=cli.resolve_token(None))._get("/repos/acme/widget")
+    request = mocked.call_args.args[0]
+    assert request.get_header("Authorization") == "Bearer environment-secret"
+    assert "environment-secret" not in request.full_url
+
+
+def test_anonymous_request_has_no_authorization_and_uses_only_api_host():
+    with patch("urllib.request.urlopen", return_value=response({})) as mocked:
+        GitHubClient()._get("/repos/acme/widget")
+    request = mocked.call_args.args[0]
+    assert request.get_header("Authorization") is None
+    assert request.full_url.startswith(f"{API_ORIGIN}/")
+    assert "github.com/" not in request.full_url.removeprefix(API_ORIGIN)
+
+
+def test_rate_limit_stops_repository_requests_and_shows_local_time():
+    headers = Message()
+    headers["X-RateLimit-Remaining"] = "0"
+    headers["X-RateLimit-Reset"] = "1785741625"
+    headers["Retry-After"] = "60"
+    with patch("urllib.request.urlopen", side_effect=http_error(403, headers)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient().fetch_repository("acme", "widget")
+    assert mocked.call_count == 1
+    message = str(caught.value)
+    assert "2026-08-03" in message
+    assert "Retry-After: 60" in message
+    assert "stopped making requests" in message
+
+
+def test_404_stops_and_private_repository_has_friendly_error():
+    with patch("urllib.request.urlopen", side_effect=http_error(404)) as mocked:
+        with pytest.raises(GitHubError, match="private"):
+            GitHubClient().fetch_repository("acme", "private")
+    assert mocked.call_count == 1
+
+
+def test_token_is_redacted_from_normal_and_debug_errors(monkeypatch, capsys):
+    secret = "super-secret-token"
+    monkeypatch.setattr(cli, "run", lambda args: (_ for _ in ()).throw(RuntimeError(secret)))
+    assert cli.main(["https://github.com/acme/widget", "--token", secret, "--debug"]) == 2
+    captured = capsys.readouterr()
+    assert secret not in captured.out + captured.err
+    assert "[REDACTED]" in captured.err
+
+
+def test_report_never_copies_readme_source_or_headers():
+    secret = "local-token-that-must-not-appear"
+    source = "print('complete source marker')"
+    readme = f"# Widget\n\n## Usage\n```python\n{source}\n```\n" + secret + (" words" * 110)
+    repo = RepositoryData(
+        "acme", "widget",
+        {"full_name": "acme/widget", "description": "A suitable public project description", "archived": False},
+        readme, ["LICENSE"], False, False,
+    )
+    analysis = analyze(repo)
+    report = render_markdown(analysis, score(analysis))
+    assert secret not in report
+    assert source not in report
+    assert "Authorization" not in report
+    assert "Traceback (most recent call last)" not in report
+
+
+def test_markdown_breakdown_sums_to_categories():
+    repo = RepositoryData("a", "b", {"archived": False}, "# B", [], False, False)
+    analysis = analyze(repo)
+    result = score(analysis)
+    report = render_markdown(analysis, result)
+    for category, (earned, maximum) in result.categories.items():
+        assert f"### {category}: {earned}/{maximum}" in report
+    assert result.total == sum(earned for earned, _ in result.categories.values())
