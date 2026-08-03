@@ -34,7 +34,7 @@ It can also act as a deterministic external quality gate after a coding agent pu
 
 ## Installation
 
-PyPI publishing is being prepared. Until the first PyPI release, install from the GitHub source or a GitHub Release checkout. See [Trusted Publishing setup](docs/publishing.md) for the planned release process.
+Trusted Publishing has been verified on TestPyPI. The first production PyPI release is being prepared. Until then, install from the GitHub source or a GitHub Release checkout. See [Trusted Publishing setup](docs/publishing.md) for the release process.
 
 Clone the project and install it in a virtual environment:
 

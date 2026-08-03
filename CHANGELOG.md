@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.1
+
+### Changed
+
+- Updated official GitHub Actions used by CI and publishing workflows for current runner compatibility.
+
+### Verified
+
+- Published version 0.2.0 successfully to TestPyPI through OIDC Trusted Publishing.
+- Installed version 0.2.0 from TestPyPI in a clean environment.
+- Verified CLI startup, package metadata, structured JSON errors, and exit-code behavior.
+
 ## 0.2.0
 
 ### Added
