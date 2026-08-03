@@ -9,14 +9,10 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import __version__
-from .errors import ErrorCode, ToolError
+from .errors import ErrorCode, GitHubError
 from .models import RepositoryData
 
 API_ORIGIN = "https://api.github.com"
-
-
-class GitHubError(ToolError):
-    """A user-facing GitHub API error."""
 
 
 @dataclass

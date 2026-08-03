@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 from . import __version__
 from .analyzer import analyze
-from .errors import ErrorCode, ToolError, error_from_exception
+from .errors import ErrorCode, GitHubError, ToolError, error_from_exception
 from .exit_codes import ExitCode
 from .github_client import GitHubClient
 from .report import render_markdown, render_terminal
@@ -123,18 +123,23 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args.fail_under = validate_threshold(args.fail_under)
         return run(args)
+    except GitHubError as exc:
+        return _render_error(args, exc)
     except Exception as exc:
-        error = error_from_exception(exc)
-        if args.format == "json":
-            try:
-                _print_json(error_document(error, threshold=args.fail_under if isinstance(args.fail_under, int) else None))
-            except Exception:
-                generated_at = datetime.now().astimezone().isoformat(timespec="seconds")
-                print(f'{{"schema_version":"1.0","tool":{{"name":"github-first-impression","version":"{__version__}"}},"result":{{"status":"error","score":null,"grade":null,"threshold":null}},"error":{{"code":"json_serialization_error","message":"Could not serialize the error result.","retryable":false,"details":{{}}}},"metadata":{{"generated_at":"{generated_at}","api":"GitHub REST API"}}}}')
-        print(f"Error: {error}", file=sys.stderr)
-        if args.debug:
-            _print_safe_traceback(resolve_token(args.token))
-        return ExitCode.TOOL_ERROR
+        return _render_error(args, error_from_exception(exc))
+
+
+def _render_error(args: argparse.Namespace, error: ToolError) -> int:
+    if args.format == "json":
+        try:
+            _print_json(error_document(error, threshold=args.fail_under if isinstance(args.fail_under, int) else None))
+        except Exception:
+            generated_at = datetime.now().astimezone().isoformat(timespec="seconds")
+            print(f'{{"schema_version":"1.0","tool":{{"name":"github-first-impression","version":"{__version__}"}},"result":{{"status":"error","score":null,"grade":null,"threshold":null}},"error":{{"code":"json_serialization_error","message":"Could not serialize the error result.","retryable":false,"details":{{}}}},"metadata":{{"generated_at":"{generated_at}","api":"GitHub REST API"}}}}')
+    print(f"Error: {error}", file=sys.stderr)
+    if args.debug:
+        _print_safe_traceback(resolve_token(args.token))
+    return ExitCode.TOOL_ERROR
 
 
 def _print_safe_traceback(token: str | None) -> None:

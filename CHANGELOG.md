@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.2
+
+### Changed
+
+- Improved documentation and usage guidance for coding agents, coordinated with PR #4.
+
+### Fixed
+
+- Correctly classify GitHub network timeouts as retryable `github_network_error` results instead of `unexpected_error`.
+
 ## 0.2.1
 
 ### Changed
