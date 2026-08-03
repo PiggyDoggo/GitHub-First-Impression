@@ -73,19 +73,37 @@ def test_publishing_documentation_has_exact_trusted_publisher_values():
     for expected in (
         "github-first-impression", "PiggyDoggo", "GitHub-First-Impression",
         "publish-testpypi.yml", "publish-pypi.yml", "`testpypi`", "`pypi`",
-        "OpenID Connect", "future", "v0.2.0",
+        "OpenID Connect", "production PyPI", "pipx install github-first-impression",
     ):
         assert expected in document
     assert "GitHub API token" in document
     assert "PyPI API token" in document
 
 
-def test_readme_does_not_claim_pypi_install_is_available():
+def test_readme_describes_production_install_and_agent_docs():
     readme = read(ROOT / "README.md")
-    assert "Trusted Publishing has been verified on TestPyPI" in readme
-    assert "The first production PyPI release is being prepared" in readme
-    assert "pip install github-first-impression" not in readme
+    assert "pipx install github-first-impression" in readme
+    assert "python -m pip install github-first-impression" in readme
+    assert "docs/agent-examples.md" in readme
+    assert "docs/json-output.md" in readme
     assert "docs/publishing.md" in readme
+    assert "Publishing preparation" not in readme
+    assert "Pending" not in readme
+
+
+def test_agent_examples_cover_supported_workflows():
+    document = read(ROOT / "docs/agent-examples.md")
+    for expected in (
+        "## Claude Code", "## Codex", "## GitHub Actions", "## CI policy",
+        "### Python", "### Shell", "### GitHub Actions", "--fail-under 80",
+        "Parse by key", "ignore unknown fields",
+    ):
+        assert expected in document
+    changelog = read(ROOT / "CHANGELOG.md")
+    assert "## 0.2.2" in changelog
+    assert changelog.count("## 0.2.2") == 1
+    assert "Correctly classify GitHub network timeouts and connection failures" in changelog
+    assert "Preserve existing scoring, CLI, and exit-code behavior" in changelog
 
 
 def test_release_version_schema_and_changelog():

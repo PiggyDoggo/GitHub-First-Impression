@@ -1,39 +1,69 @@
-# Trusted Publishing setup
+# Publishing
 
-GitHub First Impression is preparing to publish Python distributions with PyPI Trusted Publishing. No long-lived PyPI API token or GitHub API token is needed. GitHub Actions requests a short-lived OpenID Connect (OIDC) identity, and the package index verifies that identity against an exact repository, workflow, and environment configuration.
+GitHub First Impression is distributed on production PyPI as `github-first-impression`. Install it with:
 
-TestPyPI and PyPI are separate services. Maintainers must register accounts and configure a pending trusted publisher independently on each site. Do not store account passwords, recovery codes, or API tokens in this repository or in GitHub Actions secrets.
+```bash
+pipx install github-first-impression
+```
 
-## Exact publisher values
+or:
 
-Use these values when creating the pending publishers:
+```bash
+python -m pip install github-first-impression
+```
 
-| Setting | TestPyPI | PyPI |
-| --- | --- | --- |
-| Package/project name | `github-first-impression` | `github-first-impression` |
-| GitHub owner | `PiggyDoggo` | `PiggyDoggo` |
-| Repository | `GitHub-First-Impression` | `GitHub-First-Impression` |
-| Workflow filename | `publish-testpypi.yml` | `publish-pypi.yml` |
-| GitHub environment | `testpypi` | `pypi` |
+This document describes the maintainer release process. Users do not need publishing credentials or access to the repository's release environments.
 
-On TestPyPI, sign in at `https://test.pypi.org/`, open account publishing settings, and add a pending trusted publisher using the TestPyPI column. On PyPI, sign in at `https://pypi.org/`, open account publishing settings, and add a separate pending trusted publisher using the PyPI column. The package name is normalized by the indexes, but enter the canonical spelling shown above.
+## Trusted Publishing
 
-Create matching GitHub Environments named `testpypi` and `pypi` in the repository settings. Environment protection rules and required reviewers are optional policy controls; they do not require publishing credentials.
+Both package-index workflows use OpenID Connect (OIDC) Trusted Publishing. GitHub Actions requests a short-lived identity, and the package index verifies the repository, workflow, and GitHub Environment. No PyPI API token or GitHub API token is required for publishing, and no long-lived publishing credential is stored in the repository or GitHub Actions secrets.
+
+The configured identities are:
+
+| Target | Package | Workflow | GitHub Environment |
+| --- | --- | --- | --- |
+| TestPyPI | `github-first-impression` | `publish-testpypi.yml` | `testpypi` |
+| PyPI | `github-first-impression` | `publish-pypi.yml` | `pypi` |
+
+Both use GitHub owner `PiggyDoggo` and repository `GitHub-First-Impression`.
+
+Trusted Publishing authenticates a release workflow. It does not certify package correctness, security, dependency safety, or legal compliance.
 
 ## TestPyPI workflow
 
-`publish-testpypi.yml` is manual only. After this workflow exists on the default branch and the TestPyPI pending publisher is configured, an authorized maintainer can open the repository's Actions page, choose **Publish to TestPyPI**, select **Run workflow**, and confirm the intended branch. The build job tests, builds, and checks distributions before the isolated publish job obtains an OIDC identity.
+`publish-testpypi.yml` is manual and exists to validate a new distribution before production release when needed. The workflow tests the package, builds wheel and sdist files, runs strict Twine metadata checks, and passes only those artifacts to an isolated OIDC publish job.
 
-Trusted Publishing was verified by publishing version 0.2.0 to TestPyPI and installing it in a clean environment. Do not run the workflow again for 0.2.0 because package-index release files are immutable.
+TestPyPI and production PyPI are separate indexes. Installing the supported public release should use production PyPI, not TestPyPI.
 
 ## Production PyPI workflow
 
-`publish-pypi.yml` runs only when a future, non-draft, non-prerelease GitHub Release with a `v`-prefixed tag is published. It checks out that exact tag and requires the tag without `v` to equal the package version. The already published GitHub Release v0.2.0 predates this workflow and will not trigger it retroactively.
+`publish-pypi.yml` runs only when a non-draft, non-prerelease GitHub Release with a `v`-prefixed tag is published. It:
 
-The PyPI pending publisher must be configured before publishing the first intended production version. Do not edit, recreate, or retrigger the existing v0.2.0 Release for this purpose. A future v0.2.1 Release can trigger the production workflow after its release preparation is merged.
+1. Checks out the exact Release tag.
+2. Requires the tag version to match the package version.
+3. Runs the complete offline test suite.
+4. Builds wheel and sdist files.
+5. Runs `twine check --strict`.
+6. Passes the distributions to an isolated publish job.
+7. Publishes through the protected `pypi` Environment and OIDC.
+
+The publish job does not checkout or execute repository code and has only the permissions required for Trusted Publishing.
+
+## Release checklist
+
+Before publishing a new version:
+
+1. Increase the single package version source.
+2. Update `CHANGELOG.md` without claiming the version is already published.
+3. Run the complete tests, build, strict Twine checks, and a clean wheel installation.
+4. Merge the reviewed release-preparation pull request.
+5. Create and push a new annotated tag that points to the intended main commit.
+6. Create a formal GitHub Release from that existing tag.
+7. Approve the protected production deployment when required.
+8. Verify both files through the PyPI JSON API and install the exact version from production PyPI in a clean environment.
+
+Do not manually upload the same files after the workflow succeeds.
 
 ## Immutable versions
 
-PyPI and TestPyPI do not allow an uploaded distribution version to be overwritten. Before every future upload, increase the package version, test the complete build, and use a matching new tag. A failed or partial upload may consume that version and require another version increment.
-
-Trusted Publishing authenticates the workflow; it does not certify package correctness, security, or legal compliance. Maintainers remain responsible for reviewing release contents and account security.
+PyPI and TestPyPI do not allow an uploaded distribution version to be overwritten. Every release needs a new version and matching tag. If a workflow partially uploads a version, inspect the index before taking any action; do not hide the state with `skip-existing` or move an existing tag.
