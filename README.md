@@ -1,5 +1,7 @@
 # GitHub First Impression
 
+[![CI](https://github.com/PiggyDoggo/GitHub-First-Impression/actions/workflows/ci.yml/badge.svg)](https://github.com/PiggyDoggo/GitHub-First-Impression/actions/workflows/ci.yml)
+
 GitHub First Impression is a deterministic, rule-based command-line audit for public GitHub repositories.
 
 It reviews repository presentation, README structure, installation and usage guidance, trust signals, releases, and maintenance indicators through GitHub's official REST API.
