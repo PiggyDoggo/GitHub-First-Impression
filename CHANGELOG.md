@@ -2,13 +2,20 @@
 
 ## 0.2.2
 
-### Changed
-
-- Improved documentation and usage guidance for coding agents, coordinated with PR #4.
-
 ### Fixed
 
-- Correctly classify GitHub network timeouts as retryable `github_network_error` results instead of `unexpected_error`.
+- Correctly classify GitHub network timeouts and connection failures as retryable `github_network_error` results instead of `unexpected_error`.
+
+### Documentation
+
+- Rewrite the README around coding-agent use cases.
+- Add agent workflow examples for Codex, Claude Code, shell, Python, and GitHub Actions.
+- Update publishing and JSON documentation for the production PyPI release.
+
+### Compatibility
+
+- Preserve JSON schema version 1.0.
+- Preserve existing scoring, CLI, and exit-code behavior.
 
 ## 0.2.1
 

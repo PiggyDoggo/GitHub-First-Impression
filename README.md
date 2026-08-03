@@ -2,51 +2,116 @@
 
 [![CI](https://github.com/PiggyDoggo/GitHub-First-Impression/actions/workflows/ci.yml/badge.svg)](https://github.com/PiggyDoggo/GitHub-First-Impression/actions/workflows/ci.yml)
 
-GitHub First Impression is a deterministic, rule-based command-line audit for public GitHub repositories.
+## What is it?
 
-It reviews repository presentation, README structure, installation and usage guidance, trust signals, releases, and maintenance indicators through GitHub's official REST API.
+A deterministic quality gate for AI coding agents and maintainers auditing the presentation of public GitHub repositories.
 
-It can also act as a deterministic external quality gate after a coding agent pushes its work. Stable JSON output and process exit codes let automation distinguish a passing audit, a score below a configured threshold, and a tool error.
+## Why?
 
-> **Important:** The score is a documentation and repository-presentation heuristic. It is not a code-quality, security, popularity, or maintainability guarantee.
+Agents need a fast, predictable answer after changing a repository. GitHub First Impression applies transparent rules to documentation, installability signals, trust signals, releases, and maintenance indicators.
 
-## What it does
+- **Deterministic:** every run produces the same score and audit decisions for the same repository state.
+- **Reproducible:** rules and point allocations are public and contain no random component.
+- **Machine-readable:** stable JSON fields and rule IDs support automation.
+- **CI-friendly:** exit codes distinguish a passing gate, a failed gate, and a tool error.
+- **Bounded:** it reads one public repository through GitHub's official REST API only.
 
-- Audits one user-supplied public repository at a time
-- Checks repository metadata and README structure using deterministic rules
-- Detects common installation, usage, community, packaging, release, and maintenance signals
-- Produces a transparent score from 0 to 100
-- Explains every awarded and missing score item
-- Prints a concise terminal summary and writes a local Markdown report
-
-## What it does not do
-
-- It does not understand source code or README prose like a human reviewer.
-- It does not determine overall project quality, security, or suitability for use.
-- It does not replace manual code review, security review, or maintenance due diligence.
-- It does not access private repositories, discover targets, or scan repositories in bulk.
-- It does not use AI, access GitHub HTML pages, or evade API limits and access controls.
-
-## Requirements
-
-- Python 3.12 or newer
-- Network access to GitHub's official REST API at `api.github.com`
+It is not an AI reviewer, does not call an LLM, and does not analyze source-code quality. The score is a documentation and repository-presentation heuristic. It is not a code-quality, security, popularity, or maintainability guarantee.
 
 ## Installation
 
-Trusted Publishing has been verified on TestPyPI. The first production PyPI release is being prepared. Until then, install from the GitHub source or a GitHub Release checkout. See [Trusted Publishing setup](docs/publishing.md) for the release process.
-
-Clone the project and install it in a virtual environment:
+For an isolated command-line installation:
 
 ```bash
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install .
+pipx install github-first-impression
 ```
+
+Or install it into the active Python environment:
+
+```bash
+python -m pip install github-first-impression
+```
+
+Python 3.12 or newer is required.
+
+## Quick example
+
+```bash
+github-first-impression \
+  https://github.com/psf/requests \
+  --format json \
+  --fail-under 80
+```
+
+Selected fields from an actual run on August 3, 2026 are shown below. The full document also contains every category, scored check, and metadata; repository changes can change the result.
+
+```json
+{
+  "schema_version": "1.0",
+  "tool": {
+    "name": "github-first-impression",
+    "version": "0.2.1"
+  },
+  "repository": {
+    "url": "https://github.com/psf/requests",
+    "owner": "psf",
+    "name": "requests",
+    "default_branch": "main",
+    "archived": false
+  },
+  "result": {
+    "status": "pass",
+    "score": 86,
+    "grade": "Good",
+    "threshold": 80
+  },
+  "blocking_issues": [],
+  "warnings": [
+    {
+      "id": "readme_contribution_guidance_missing",
+      "check_id": "readme_has_contribution_guidance",
+      "severity": "warning",
+      "source": "repository",
+      "message": "README does not mention contribution guidance.",
+      "suggested_fix": "Link to contribution guidance from the README."
+    }
+  ],
+  "artifacts": {
+    "markdown_report": null
+  }
+}
+```
+
+## Exit codes
+
+| Exit | Meaning |
+| ---: | --- |
+| `0` | Quality gate passed |
+| `1` | Quality gate failed |
+| `2` | Tool error |
+
+An invalid input, GitHub API failure, network failure, or local I/O failure is a tool error. Parse the JSON on every exit code instead of treating all nonzero results alike.
+
+## Features
+
+- Stable JSON output for agents and automated workflows
+- Deterministic 100-point scoring with a configurable `--fail-under` threshold
+- Prioritized `blocking_issues` when a repository misses the configured gate
+- Stable category, check, issue, warning, and error IDs
+- Explicit warning sources and concrete remediation suggestions
+- Side-effect-free JSON mode unless a Markdown output path is requested
+- CI-friendly exit codes and structured errors
+- Optional Markdown reports for maintainers
+
+## Documentation
+
+- [Agent examples](docs/agent-examples.md)
+- [JSON output contract](docs/json-output.md)
+- [Publishing](docs/publishing.md)
 
 ## Usage
 
-After installation, audit a single public repository URL:
+Audit one public GitHub repository:
 
 ```bash
 github-first-impression https://github.com/owner/repository
@@ -58,102 +123,34 @@ The module entry point is equivalent:
 python -m github_first_impression https://github.com/owner/repository
 ```
 
-In the default text mode, the command prints a summary and creates `first-impression-report.md`. Select another report path with `--output PATH`, or use `--output -` to print only the terminal summary without writing Markdown.
+Text mode prints a terminal summary and creates `first-impression-report.md`. Use `--output PATH` to choose another report path or `--output -` to disable the Markdown report.
 
-## Using as an Agent Quality Gate
-
-Request machine-readable output with:
-
-```bash
-github-first-impression \
-  https://github.com/owner/repository \
-  --format json
-```
-
-Set a deterministic minimum score from 0 to 100 with `--fail-under`:
+JSON mode has no Markdown side effect by default. Add `--output report.md` only when a Markdown artifact is wanted:
 
 ```bash
 github-first-impression \
   https://github.com/owner/repository \
   --format json \
-  --fail-under 75
+  --fail-under 80 \
+  --output report.md
 ```
 
-The command exits with `0` when the analysis passes, `1` when analysis succeeds but the score is below the configured threshold, and `2` for invalid input, API failures, network failures, or other tool errors. JSON mode writes exactly one JSON document to stdout; diagnostics are written to stderr.
-
-JSON mode has no Markdown side effect by default, so it is safe in read-only CI workspaces and parallel Agent jobs. `artifacts.markdown_report` is `null`. Add `--output report.md` only when a Markdown artifact is wanted. `--output -` explicitly disables Markdown in either output format.
-
-A shell workflow can preserve the structured result and handle each outcome separately:
+Use `--verbose` to include the full score breakdown in text-mode terminal output:
 
 ```bash
-set +e
-github-first-impression "$REPOSITORY_URL" \
-  --format json \
-  --fail-under 75 \
-  > audit.json
-exit_code=$?
-set -e
-
-case "$exit_code" in
-  0) echo "Quality gate passed" ;;
-  1) echo "Quality gate failed; inspect audit.json" ;;
-  2) echo "Audit tool error; inspect audit.json and stderr" ;;
-esac
+github-first-impression https://github.com/owner/repository --verbose
 ```
-
-The `set +e` section preserves exit code `1` in scripts that otherwise use `set -e`.
-
-Agents should not act on the total score alone. Read the stable rule IDs in `categories[].checks`, address `blocking_issues`, review `warnings`, push the fixes, and run the audit again. Blocking issues are only the highest-priority score deficits, not proof of an absolute defect and not a promise that fixing them alone will pass the threshold. Warning `source` distinguishes repository observations from analysis limitations. This is an external presentation and documentation heuristic—not a guarantee of code correctness, security, maintainability, or legal compliance.
-
-The JSON contract is documented in [docs/json-output.md](docs/json-output.md).
 
 ### Optional GitHub token
 
-Using `GITHUB_TOKEN` is optional. A token increases the normal API rate limit but is not used to bypass GitHub's restrictions. Prefer the environment variable because a command-line argument may be visible in shell history or process listings:
+`GITHUB_TOKEN` is optional. It increases GitHub's normal API rate limit but does not grant private-repository support or bypass access controls. Prefer the environment variable because command-line values may appear in shell history or process listings:
 
 ```bash
 export GITHUB_TOKEN="your_token"
 github-first-impression https://github.com/owner/repository
 ```
 
-The less-private command-line alternative is also available:
-
-```bash
-github-first-impression https://github.com/owner/repository --token "your_token"
-```
-
-Use a token with no permissions beyond reading public repository information. The tool sends it only in the HTTPS `Authorization` header. It does not print, save, cache, rotate, place it in a URL, or include it in a report.
-
-### Verbose score breakdown
-
-Use `--verbose` to display every score item in the terminal. Markdown reports always include the complete breakdown.
-
-```bash
-github-first-impression https://github.com/owner/repository --verbose
-```
-
-## Example output format
-
-The repository name and numbers below are illustrative placeholders, not the current result for a real repository:
-
-```text
-GITHUB FIRST IMPRESSION
-=======================
-Repository: example/example-repository
-Overall Score: 78/100
-Grade: Good
-
-Category scores:
-- Project description & positioning: 18/20
-- README readability: 20/25
-- Installation & usage: 16/20
-- Project trust: 14/20
-- Release & maintenance: 10/15
-
-Run with --verbose to see the full score breakdown.
-
-Markdown report written to first-impression-report.md
-```
+Use a token with no permissions beyond reading public repository information. The tool sends it only in the HTTPS `Authorization` header and does not include it in JSON or Markdown reports.
 
 ## Scoring
 
@@ -167,47 +164,43 @@ The 100 available points are divided into five categories:
 | Trust signals | 20 |
 | Release and maintenance | 15 |
 
-The score is produced entirely by deterministic rules in `src/github_first_impression/scoring.py`; it contains no random component. The same repository state and README will usually produce the same result. A score can change when repository metadata, files, documentation, releases, tags, or maintenance activity change.
-
 Grades are Excellent (90–100), Good (75–89), Fair (60–74), Weak (40–59), and Poor (0–39). These labels summarize checklist coverage, not intrinsic project quality.
 
-The score is most useful as a checklist for repository maintainers. It should not be used as an absolute ranking between unrelated projects. In particular:
+The score is most useful for finding missing repository-presentation signals. It should not be used as an absolute ranking between unrelated projects.
 
-- Non-English READMEs and unconventional heading names may be underestimated.
-- Information found only in external documentation may not earn README points.
-- A mature project with a deliberately minimal root README may receive a relatively low score.
-- A high score does not establish code quality, security, active maintenance, popularity, or fitness for a particular purpose.
+## Limitations
 
-## Known limitations
+GitHub First Impression does not verify:
+
+- Code correctness or architecture
+- Security or exploitability
+- Dependency vulnerabilities or supply-chain safety
+- Legal compliance or license compatibility
+- Whether a project is suitable for a particular user
+
+Additional boundaries:
 
 - README checks use headings, keywords, and regular expressions rather than semantic understanding.
-- File presence does not prove that a policy, test suite, or configuration is complete or effective.
-- GitHub can truncate recursive trees for extremely large repositories, causing files to be missed.
-- “Recently updated” means a code push within two years and is only a broad activity signal.
-- GitHub's open issue count can include open pull requests.
-- Anonymous API access has a lower rate limit. The client stops on a rate-limit response and does not retry, change identity, or fall back to HTML access.
-- Private repositories are intentionally unsupported.
-- JSON schema `1.0` describes repository presentation signals only; it does not make source-code assertions.
+- Non-English READMEs and unconventional headings may be underestimated.
+- Information available only in external documentation may not earn README points.
+- File presence does not prove that a policy, test suite, or configuration is effective.
+- GitHub may truncate very large repository trees, causing files to be missed.
+- Private repositories and bulk repository discovery are intentionally unsupported.
 
-## Responsible Use
+## Responsible use
 
-Each audit is initiated by the user for one specific public repository and is performed only through GitHub's official REST API. Reports are generated locally. The tool does not access GitHub web pages, bypass access controls, evade rate limits, enumerate repositories, or collect contributor profiles.
+Each audit is initiated for one user-supplied public repository and uses only GitHub's official REST API. The tool does not access GitHub HTML, bypass access controls, evade rate limits, enumerate targets, or collect contributor profiles.
 
-Repository content remains subject to its original license and copyright terms. Users are responsible for following GitHub's Terms of Service and applicable laws. Read [RESPONSIBLE_USE.md](RESPONSIBLE_USE.md) for the complete boundaries and token-safety guidance.
+Read [RESPONSIBLE_USE.md](RESPONSIBLE_USE.md) for the complete boundaries and token-safety guidance.
 
 ## Development
 
-Create a development environment and install the optional tooling:
-
 ```bash
+git clone https://github.com/PiggyDoggo/GitHub-First-Impression.git
+cd GitHub-First-Impression
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e ".[development]"
-```
-
-### Running tests
-
-```bash
 python -m pytest
 ```
 
@@ -216,8 +209,6 @@ Build release artifacts with:
 ```bash
 python -m build
 ```
-
-## Changelog
 
 Release notes are recorded in [CHANGELOG.md](CHANGELOG.md).
 

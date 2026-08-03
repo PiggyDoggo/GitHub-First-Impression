@@ -1,6 +1,6 @@
 # JSON output contract
 
-GitHub First Impression 0.2.0 introduces a stable JSON contract for coding agents and automation. Select it with `--format json`. The command writes exactly one JSON document to stdout. Human diagnostics and redacted debug tracebacks use stderr.
+GitHub First Impression schema `1.0` provides a stable JSON contract for coding agents and automation. Select it with `--format json`. The command writes exactly one JSON document to stdout. Human diagnostics and redacted debug tracebacks use stderr. See [Agent workflow examples](agent-examples.md) for Python, shell, and GitHub Actions integrations.
 
 ## Schema version
 
