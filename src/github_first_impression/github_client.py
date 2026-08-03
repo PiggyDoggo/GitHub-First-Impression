@@ -9,12 +9,13 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import __version__
+from .errors import ErrorCode, ToolError
 from .models import RepositoryData
 
 API_ORIGIN = "https://api.github.com"
 
 
-class GitHubError(Exception):
+class GitHubError(ToolError):
     """A user-facing GitHub API error."""
 
 
@@ -26,7 +27,7 @@ class GitHubClient:
     def _get(self, path: str, *, optional: bool = False) -> Any | None:
         url = f"{API_ORIGIN}{path}"
         if not path.startswith("/") or not url.startswith(f"{API_ORIGIN}/"):
-            raise GitHubError("Refusing to request a URL outside GitHub's official REST API.")
+            raise GitHubError(ErrorCode.API_BOUNDARY_VIOLATION, "Refusing to request a URL outside GitHub's official REST API.")
         headers = {
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
@@ -45,24 +46,26 @@ class GitHubClient:
                 return None
             if exc.code == 404:
                 raise GitHubError(
-                    "Repository not found. It may not exist or may be private."
+                    ErrorCode.REPOSITORY_NOT_FOUND,
+                    "Repository not found. It may not exist, may be private, or you may not have access.",
                 ) from exc
             if exc.code == 403 and remaining == "0":
-                raise GitHubError(_rate_limit_message(exc.headers)) from exc
+                message, details = _rate_limit_error(exc.headers)
+                raise GitHubError(ErrorCode.GITHUB_RATE_LIMIT, message, True, details) from exc
             if exc.code == 401:
-                raise GitHubError("GitHub rejected the token. Check it and try again. Requests have stopped.") from exc
-            raise GitHubError(f"GitHub API request failed (HTTP {exc.code}).") from exc
+                raise GitHubError(ErrorCode.GITHUB_AUTHENTICATION_FAILED, "GitHub rejected the token. Check it and try again. Requests have stopped.") from exc
+            raise GitHubError(ErrorCode.GITHUB_API_ERROR, f"GitHub API request failed (HTTP {exc.code}).", exc.code >= 500) from exc
         except (urllib.error.URLError, TimeoutError) as exc:
             reason = getattr(exc, "reason", exc)
-            raise GitHubError(f"Could not connect to GitHub: {reason}") from exc
+            raise GitHubError(ErrorCode.GITHUB_NETWORK_ERROR, f"Could not connect to GitHub: {reason}", True) from exc
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise GitHubError("GitHub returned a response that could not be read.") from exc
+            raise GitHubError(ErrorCode.GITHUB_RESPONSE_INVALID, "GitHub returned a response that could not be read.", True) from exc
 
     def fetch_repository(self, owner: str, name: str) -> RepositoryData:
         base = f"/repos/{owner}/{name}"
         metadata = self._get(base)
         if not isinstance(metadata, dict):
-            raise GitHubError("GitHub returned incomplete repository information.")
+            raise GitHubError(ErrorCode.GITHUB_RESPONSE_INVALID, "GitHub returned incomplete repository information.", True)
 
         readme_payload = self._get(f"{base}/readme", optional=True)
         readme: str | None = None
@@ -76,8 +79,10 @@ class GitHubClient:
         branch = metadata.get("default_branch")
         tree_payload = self._get(f"{base}/git/trees/{branch}?recursive=1", optional=True) if branch else None
         paths = []
+        tree_truncated = False
         if isinstance(tree_payload, dict):
             paths = [item["path"] for item in tree_payload.get("tree", []) if item.get("path")]
+            tree_truncated = bool(tree_payload.get("truncated"))
 
         release = self._get(f"{base}/releases/latest", optional=True)
         tags = self._get(f"{base}/tags?per_page=1", optional=True)
@@ -89,10 +94,11 @@ class GitHubClient:
             paths=paths,
             has_release=isinstance(release, dict),
             has_tags=isinstance(tags, list) and bool(tags),
+            tree_truncated=tree_truncated,
         )
 
 
-def _rate_limit_message(headers: Any) -> str:
+def _rate_limit_error(headers: Any) -> tuple[str, dict[str, Any]]:
     reset_text = "Unknown"
     raw_reset = headers.get("X-RateLimit-Reset")
     if raw_reset:
@@ -104,10 +110,16 @@ def _rate_limit_message(headers: Any) -> str:
             pass
     retry_after = headers.get("Retry-After")
     retry_line = f"\nGitHub also returned Retry-After: {retry_after} seconds.\n" if retry_after else ""
-    return (
+    message = (
         "GitHub API rate limit exceeded.\n\n"
         f"The limit is expected to reset at:\n{reset_text}\n"
         f"{retry_line}\n"
         "You may wait until the reset time or set GITHUB_TOKEN to use GitHub's "
         "authenticated API limit. The program has stopped making requests."
     )
+    details: dict[str, Any] = {}
+    if reset_text != "Unknown":
+        details["reset_at"] = reset_text.replace(" ", "T", 1)
+    if retry_after:
+        details["retry_after_seconds"] = int(retry_after) if str(retry_after).isdigit() else retry_after
+    return message, details

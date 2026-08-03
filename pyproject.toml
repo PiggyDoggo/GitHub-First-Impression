@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "github-first-impression"
-version = "0.1.0"
+dynamic = ["version"]
 description = "A rule-based audit of a public GitHub repository's presentation, documentation, installability, trust signals, and maintenance status"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -23,8 +23,17 @@ github-first-impression = "github_first_impression.cli:main"
 [project.optional-dependencies]
 development = ["build>=1.2", "pytest>=8"]
 
+[project.urls]
+Homepage = "https://github.com/PiggyDoggo/GitHub-First-Impression"
+Repository = "https://github.com/PiggyDoggo/GitHub-First-Impression"
+Issues = "https://github.com/PiggyDoggo/GitHub-First-Impression/issues"
+Changelog = "https://github.com/PiggyDoggo/GitHub-First-Impression/blob/main/CHANGELOG.md"
+
 [tool.setuptools]
 package-dir = { "" = "src" }
+
+[tool.setuptools.dynamic]
+version = { attr = "github_first_impression._version.VERSION" }
 
 [tool.setuptools.packages.find]
 where = ["src"]

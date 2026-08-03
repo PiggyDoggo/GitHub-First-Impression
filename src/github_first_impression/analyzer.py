@@ -85,6 +85,7 @@ def analyze(repo: RepositoryData) -> Analysis:
         "minimal_example": usage_guidance and bool(CODE_RE.search(text)),
         "recently_updated": _recent_enough(repo.metadata.get("pushed_at")),
         "not_archived": not bool(repo.metadata.get("archived")),
+        "tree_truncated": repo.tree_truncated,
     }
     return Analysis(repo, checks, {"readme_words": word_count, "readme_lines": lines})
 

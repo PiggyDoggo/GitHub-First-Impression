@@ -36,7 +36,10 @@ def test_readme_uses_honest_release_positioning():
 
 def test_package_version_matches_user_agent():
     metadata = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert __version__ == metadata["project"]["version"]
+    version_attr = metadata["tool"]["setuptools"]["dynamic"]["version"]["attr"]
+    assert metadata["project"]["dynamic"] == ["version"]
+    assert version_attr == "github_first_impression._version.VERSION"
+    assert __version__ == "0.2.0"
     payload = JsonResponse(json.dumps({}).encode())
     with patch("urllib.request.urlopen", return_value=payload) as mocked:
         GitHubClient()._get("/repos/example/repository")
