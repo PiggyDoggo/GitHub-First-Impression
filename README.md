@@ -1,25 +1,36 @@
 # GitHub First Impression
 
-Analyze the first impression of a public GitHub repository using the official GitHub REST API and transparent, deterministic rules. The tool produces a local score, practical recommendations, and a Markdown report without AI.
+GitHub First Impression is a deterministic, rule-based command-line audit for public GitHub repositories.
 
-## Features
+It reviews repository presentation, README structure, installation and usage guidance, trust signals, releases, and maintenance indicators through GitHub's official REST API.
 
-- Scores a public repository from 0 to 100
-- Reports repository metadata, README signals, trust files, packaging, releases, and maintenance status
-- Explains every awarded and missing point in a complete checklist
-- Prioritizes specific improvements
-- Prints a terminal report and writes `first-impression-report.md`
-- Requires no GitHub login, database, AI API, or runtime dependency outside Python's standard library
+> **Important:** The score is a documentation and repository-presentation heuristic. It is not a code-quality, security, popularity, or maintainability guarantee.
+
+## What it does
+
+- Audits one user-supplied public repository at a time
+- Checks repository metadata and README structure using deterministic rules
+- Detects common installation, usage, community, packaging, release, and maintenance signals
+- Produces a transparent score from 0 to 100
+- Explains every awarded and missing score item
+- Prints a concise terminal summary and writes a local Markdown report
+
+## What it does not do
+
+- It does not understand source code or README prose like a human reviewer.
+- It does not determine overall project quality, security, or suitability for use.
+- It does not replace manual code review, security review, or maintenance due diligence.
+- It does not access private repositories, discover targets, or scan repositories in bulk.
+- It does not use AI, access GitHub HTML pages, or evade API limits and access controls.
 
 ## Requirements
 
 - Python 3.12 or newer
-- Network access to `api.github.com`
-- Ubuntu, macOS, or another environment that can run Python 3.12
+- Network access to GitHub's official REST API at `api.github.com`
 
 ## Installation
 
-Clone the repository and install it in an isolated environment:
+Clone the project and install it in a virtual environment:
 
 ```bash
 python3.12 -m venv .venv
@@ -27,110 +38,135 @@ source .venv/bin/activate
 python -m pip install .
 ```
 
-For development and tests, install pytest as well:
-
-```bash
-python -m pip install pytest
-```
-
 ## Usage
 
-Run from a source checkout:
+After installation, audit a single public repository URL:
 
 ```bash
-PYTHONPATH=src python -m github_first_impression https://github.com/owner/repository
-```
-
-After installation, either interface works:
-
-```bash
-python -m github_first_impression https://github.com/owner/repository
 github-first-impression https://github.com/owner/repository
 ```
 
-Choose another report location with `--output PATH`. Use `--debug` only when detailed exception output is useful.
+The module entry point is equivalent:
+
+```bash
+python -m github_first_impression https://github.com/owner/repository
+```
+
+The command prints a summary and creates `first-impression-report.md`. Select another report path with `--output PATH`.
 
 ### Optional GitHub token
 
-Using `GITHUB_TOKEN` is optional. A token increases the API rate limit but is not used to bypass GitHub's restrictions. Prefer the environment variable so the token does not enter shell history:
+Using `GITHUB_TOKEN` is optional. A token increases the normal API rate limit but is not used to bypass GitHub's restrictions. Prefer the environment variable because a command-line argument may be visible in shell history or process listings:
 
 ```bash
 export GITHUB_TOKEN="your_token"
-github-first-impression https://github.com/pallets/flask
+github-first-impression https://github.com/owner/repository
 ```
 
-The command-line option is also supported, but is less private because shell history and process-listing tools may expose arguments:
+The less-private command-line alternative is also available:
 
 ```bash
-github-first-impression https://github.com/pallets/flask --token "your_token"
+github-first-impression https://github.com/owner/repository --token "your_token"
 ```
 
-Use a token with no permissions beyond reading public repository information. The program sends it only in the HTTPS `Authorization` header and never stores it, includes it in a URL, or writes it to a report. It does not rotate tokens. See [Responsible Use](RESPONSIBLE_USE.md#token-safety).
+Use a token with no permissions beyond reading public repository information. The tool sends it only in the HTTPS `Authorization` header. It does not print, save, cache, rotate, place it in a URL, or include it in a report.
 
-Use `--verbose` to display every awarded and missing score item in the terminal. Markdown reports always contain the complete score breakdown.
+### Verbose score breakdown
 
-## Example output
+Use `--verbose` to display every score item in the terminal. Markdown reports always include the complete breakdown.
+
+```bash
+github-first-impression https://github.com/owner/repository --verbose
+```
+
+## Example output format
+
+The repository name and numbers below are illustrative placeholders, not the current result for a real repository:
 
 ```text
-OVERALL SCORE
--------------
-
+GITHUB FIRST IMPRESSION
+=======================
+Repository: example/example-repository
 Overall Score: 78/100
 Grade: Good
 
-CATEGORY SCORES
----------------
+Category scores:
 - Project description & positioning: 18/20
 - README readability: 20/25
-- Installation & usage: 17/20
-- Project trust: 13/20
+- Installation & usage: 16/20
+- Project trust: 14/20
 - Release & maintenance: 10/15
+
+Run with --verbose to see the full score breakdown.
 
 Markdown report written to first-impression-report.md
 ```
 
-Scores above are illustrative; actual results depend on the repository at audit time.
-
 ## Scoring
 
-The five categories are:
+The 100 available points are divided into five categories:
 
 | Category | Points |
 | --- | ---: |
-| Project description & positioning | 20 |
+| Project description and positioning | 20 |
 | README readability | 25 |
-| Installation & usage | 20 |
-| Project trust | 20 |
-| Release & maintenance | 15 |
+| Installation and usage | 20 |
+| Trust signals | 20 |
+| Release and maintenance | 15 |
 
-Grades are Excellent (90–100), Good (75–89), Fair (60–74), Weak (40–59), and Poor (0–39). The full policy—including every check and point value—is in `src/github_first_impression/scoring.py`. Results contain no random component.
+The score is produced entirely by deterministic rules in `src/github_first_impression/scoring.py`; it contains no random component. The same repository state and README will usually produce the same result. A score can change when repository metadata, files, documentation, releases, tags, or maintenance activity change.
 
-## What is checked
+Grades are Excellent (90–100), Good (75–89), Fair (60–74), Weak (40–59), and Poor (0–39). These labels summarize checklist coverage, not intrinsic project quality.
 
-The audit checks the repository description, topics, homepage, language, activity, and archive status. It examines README structure and keyword-based installation, usage, license, contribution, links, images, and code examples. It also detects common community files, tests, workflows, documentation, examples, dependency manifests, package/build files, GitHub Releases, and tags. Filename comparisons are case-insensitive.
+The score is most useful as a checklist for repository maintainers. It should not be used as an absolute ranking between unrelated projects. In particular:
 
-## Running tests
+- Non-English READMEs and unconventional heading names may be underestimated.
+- Information found only in external documentation may not earn README points.
+- A mature project with a deliberately minimal root README may receive a relatively low score.
+- A high score does not establish code quality, security, active maintenance, popularity, or fitness for a particular purpose.
+
+## Known limitations
+
+- README checks use headings, keywords, and regular expressions rather than semantic understanding.
+- File presence does not prove that a policy, test suite, or configuration is complete or effective.
+- GitHub can truncate recursive trees for extremely large repositories, causing files to be missed.
+- “Recently updated” means a code push within two years and is only a broad activity signal.
+- GitHub's open issue count can include open pull requests.
+- Anonymous API access has a lower rate limit. The client stops on a rate-limit response and does not retry, change identity, or fall back to HTML access.
+- Private repositories are intentionally unsupported.
+
+## Responsible Use
+
+Each audit is initiated by the user for one specific public repository and is performed only through GitHub's official REST API. Reports are generated locally. The tool does not access GitHub web pages, bypass access controls, evade rate limits, enumerate repositories, or collect contributor profiles.
+
+Repository content remains subject to its original license and copyright terms. Users are responsible for following GitHub's Terms of Service and applicable laws. Read [RESPONSIBLE_USE.md](RESPONSIBLE_USE.md) for the complete boundaries and token-safety guidance.
+
+## Development
+
+Create a development environment and install the optional tooling:
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[development]"
+```
+
+### Running tests
 
 ```bash
 python -m pytest
 ```
 
-## Responsible Use
+Build release artifacts with:
 
-This tool analyzes public GitHub repositories through GitHub's official REST API. It does not access or parse GitHub web pages, bypass access controls, evade API rate limits, access private repositories, or automatically enumerate repositories.
+```bash
+python -m build
+```
 
-Each analysis is initiated by the user for one specific public repository, and the report is generated locally. Repository content remains subject to its original license and copyright terms. Users are responsible for complying with GitHub's Terms of Service and applicable laws. See [RESPONSIBLE_USE.md](RESPONSIBLE_USE.md) for the complete usage boundaries.
+## Changelog
 
-## Known limitations
-
-- Unauthenticated GitHub API requests are rate-limited (typically more strictly than authenticated requests).
-- The client stops on a rate-limit response and does not retry, change identity, or fall back to HTML access.
-- Private repositories are intentionally unsupported.
-- README checks use headings, regular expressions, and keywords; they do not understand prose semantically.
-- A recursively fetched Git tree can be truncated by GitHub for extremely large repositories, so some files may be missed.
-- “Recently updated” means a code push within two years; this is a broad signal, not a guarantee of active maintenance.
-- GitHub's open issue count can include open pull requests.
+Release notes are recorded in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-[MIT](LICENSE)
+GitHub First Impression is available under the [MIT License](LICENSE).

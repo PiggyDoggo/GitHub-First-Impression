@@ -10,5 +10,6 @@ dist/
 venv/
 .idea/
 .vscode/
+.env
+reports/
 first-impression-report.md
-

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "github-first-impression"
 version = "0.1.0"
-description = "A deterministic first-impression audit for public GitHub repositories"
+description = "A rule-based audit of a public GitHub repository's presentation, documentation, installability, trust signals, and maintenance status"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
@@ -19,6 +19,9 @@ classifiers = [
 
 [project.scripts]
 github-first-impression = "github_first_impression.cli:main"
+
+[project.optional-dependencies]
+development = ["build>=1.2", "pytest>=8"]
 
 [tool.setuptools]
 package-dir = { "" = "src" }

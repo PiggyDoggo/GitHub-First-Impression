@@ -37,12 +37,14 @@ def parse_github_url(value: str) -> tuple[str, str]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Audit a public GitHub repository's first impression.")
-    parser.add_argument("repository_url", help="Public GitHub repository URL")
+    parser = argparse.ArgumentParser(
+        description="Rule-based audit of one public repository using GitHub's official REST API."
+    )
+    parser.add_argument("repository_url", help="Single public GitHub repository URL")
     parser.add_argument("--output", default="first-impression-report.md", help="Markdown report path (default: %(default)s)")
     parser.add_argument("--token", help="Optional GitHub token (prefer the GITHUB_TOKEN environment variable)")
     parser.add_argument("--verbose", action="store_true", help="Show the full score breakdown")
-    parser.add_argument("--debug", action="store_true", help="Show detailed exceptions")
+    parser.add_argument("--debug", action="store_true", help="Show detailed exceptions with token redaction")
     return parser
 
 
