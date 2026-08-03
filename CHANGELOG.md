@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.3
+
+### Fixed
+
+- Classify incomplete GitHub API responses as retryable `github_network_error` results instead of `unexpected_error`.
+- Preserve structured JSON output and exit code `2` for interrupted network responses.
+
 ## 0.2.2
 
 ### Fixed

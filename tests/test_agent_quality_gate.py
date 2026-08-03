@@ -1,5 +1,7 @@
+import http.client
 import json
 import os
+import ssl
 import subprocess
 import sys
 import urllib.error
@@ -190,6 +192,66 @@ def test_response_read_timeout_is_retryable_network_error(monkeypatch, capsys, t
     assert secret not in captured.out + captured.err
     assert not (tmp_path / "-").exists()
     assert not (tmp_path / "first-impression-report.md").exists()
+
+
+class IncompleteReadResponse:
+    def __init__(self):
+        self.read_count = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return None
+
+    def read(self, *args, **kwargs):
+        self.read_count += 1
+        partial = b"partial" + b"-response-content"
+        raise http.client.IncompleteRead(partial, 67717)
+
+
+def test_incomplete_read_is_retryable_network_error_without_retry(monkeypatch, capsys, tmp_path):
+    secret = "incomplete-read-test-token"
+    response = IncompleteReadResponse()
+    monkeypatch.setenv("GITHUB_TOKEN", secret)
+    monkeypatch.chdir(tmp_path)
+    with patch("urllib.request.urlopen", return_value=response) as urlopen:
+        code = main([
+            "https://github.com/langflow-ai/langflow",
+            "--format", "json", "--output", "-", "--debug",
+        ])
+    captured = capsys.readouterr()
+    document = json.loads(captured.out)
+    assert code == 2
+    assert document["error"]["code"] == "github_network_error"
+    assert document["error"]["retryable"] is True
+    assert document["error"]["code"] != "unexpected_error"
+    assert "GitHub returned an incomplete response while reading repository data." in captured.err
+    assert "Traceback" not in captured.out
+    assert "Traceback" in captured.err
+    assert "partial-response-content" not in captured.out + captured.err
+    assert secret not in captured.out + captured.err
+    assert response.read_count == 1
+    assert urlopen.call_count == 1
+    assert not (tmp_path / "-").exists()
+    assert not (tmp_path / "first-impression-report.md").exists()
+
+
+@pytest.mark.parametrize("network_error", [
+    http.client.RemoteDisconnected("remote closed the connection"),
+    ConnectionResetError("connection reset"),
+    ConnectionAbortedError("connection aborted"),
+    BrokenPipeError("broken pipe"),
+    ssl.SSLError("TLS transport failed"),
+])
+def test_standard_library_transport_errors_are_retryable_network_errors(capsys, network_error):
+    with patch("urllib.request.urlopen", side_effect=network_error):
+        code = main(["https://github.com/acme/widget", "--format", "json", "--output", "-"])
+    captured = capsys.readouterr()
+    document = json.loads(captured.out)
+    assert code == 2
+    assert document["error"]["code"] == "github_network_error"
+    assert document["error"]["retryable"] is True
 
 
 def test_url_error_remains_retryable_network_error(capsys):

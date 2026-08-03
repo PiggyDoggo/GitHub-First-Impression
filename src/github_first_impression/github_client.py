@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
+import ssl
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -51,7 +53,21 @@ class GitHubClient:
             if exc.code == 401:
                 raise GitHubError(ErrorCode.GITHUB_AUTHENTICATION_FAILED, "GitHub rejected the token. Check it and try again. Requests have stopped.") from exc
             raise GitHubError(ErrorCode.GITHUB_API_ERROR, f"GitHub API request failed (HTTP {exc.code}).", exc.code >= 500) from exc
-        except (urllib.error.URLError, TimeoutError) as exc:
+        except http.client.IncompleteRead as exc:
+            raise GitHubError(
+                ErrorCode.GITHUB_NETWORK_ERROR,
+                "GitHub returned an incomplete response while reading repository data.",
+                True,
+            ) from exc
+        except (
+            urllib.error.URLError,
+            http.client.RemoteDisconnected,
+            ConnectionResetError,
+            ConnectionAbortedError,
+            BrokenPipeError,
+            TimeoutError,
+            ssl.SSLError,
+        ) as exc:
             reason = getattr(exc, "reason", exc)
             raise GitHubError(ErrorCode.GITHUB_NETWORK_ERROR, f"Could not connect to GitHub: {reason}", True) from exc
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
