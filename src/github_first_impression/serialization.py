@@ -139,8 +139,6 @@ def _warnings(analysis: Analysis) -> list[dict[str, Any]]:
             warnings.append({"id": issue_id, "check_id": CHECK_IDS[check_key], "severity": "warning", "source": "repository", "message": message, "suggested_fix": suggested_fix})
     if analysis.checks.get("readme_too_long"):
         warnings.append({"id": "readme_unusually_long", "check_id": None, "severity": "warning", "source": "repository", "message": "README is unusually long and may be harder to scan.", "suggested_fix": "Move deep reference material into dedicated documentation."})
-    if analysis.checks.get("tree_truncated"):
-        warnings.append({"id": "github_tree_truncated", "check_id": None, "severity": "warning", "source": "analysis", "message": "GitHub truncated the recursive file tree; some file checks may be incomplete.", "suggested_fix": None})
     return warnings
 
 

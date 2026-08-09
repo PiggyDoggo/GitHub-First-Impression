@@ -88,6 +88,15 @@ def test_404_stops_and_private_repository_has_friendly_error():
     assert mocked.call_count == 1
 
 
+@pytest.mark.parametrize("status", [404, 409])
+def test_contents_404_or_conflict_is_incomplete_evidence(status):
+    with patch("urllib.request.urlopen", side_effect=http_error(status)):
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget/contents?ref=main", contents=True)
+    assert caught.value.code == "github_response_invalid"
+    assert "scoring was not performed" in caught.value.message
+
+
 def test_token_is_redacted_from_normal_and_debug_errors(monkeypatch, capsys):
     secret = "super-secret-token"
     monkeypatch.setattr(cli, "run", lambda args: (_ for _ in ()).throw(RuntimeError(secret)))

@@ -1,0 +1,458 @@
+import base64
+import json
+from copy import deepcopy
+from pathlib import PurePosixPath
+from unittest.mock import patch
+from urllib.parse import unquote
+
+import pytest
+
+from github_first_impression.analyzer import analyze
+from github_first_impression.cli import main
+from github_first_impression.errors import GitHubError
+from github_first_impression.evidence import (
+    CODE_OF_CONDUCT_NAMES,
+    CONTRIBUTING_NAMES,
+    LICENSE_NAMES,
+    PULL_REQUEST_TEMPLATE_NAMES,
+    SECURITY_NAMES,
+    SCORED_FILE_KEYS,
+    combine_states,
+)
+from github_first_impression.github_client import GitHubClient
+from github_first_impression.models import EvidenceState, LicenseDetectionState, RepositoryData
+from github_first_impression.scoring import CHECK_IDS, SCORE_RULES, score
+from github_first_impression.serialization import SCHEMA_VERSION, success_document
+
+
+BASE = "/repos/acme/widget"
+
+
+def entry(path, entry_type="file", *, submodule=False):
+    result = {"name": PurePosixPath(path).name, "path": path, "type": entry_type}
+    if submodule:
+        result["submodule_git_url"] = "https://github.com/acme/dependency.git"
+    return result
+
+
+def make_layout(*items):
+    directories = {"": {}}
+    for item in items:
+        if isinstance(item, str):
+            path, entry_type, submodule = item, "file", False
+        else:
+            path, entry_type, submodule = item
+        parts = path.split("/")
+        for index in range(1, len(parts)):
+            parent = "/".join(parts[: index - 1])
+            directory_path = "/".join(parts[:index])
+            directories.setdefault(parent, {})[parts[index - 1]] = entry(directory_path, "dir")
+            directories.setdefault(directory_path, {})
+        parent = "/".join(parts[:-1])
+        directories.setdefault(parent, {})[parts[-1]] = entry(path, entry_type, submodule=submodule)
+        if entry_type == "dir":
+            directories.setdefault(path, {})
+    return {path: list(children.values()) for path, children in directories.items()}
+
+
+class RecordingClient(GitHubClient):
+    def __init__(self, layout=None, *, overrides=None, license_value=None):
+        super().__init__()
+        self.layout = layout or {"": []}
+        self.overrides = overrides or {}
+        self.calls = []
+        self.metadata = {
+            "html_url": "https://github.com/acme/widget",
+            "full_name": "acme/widget",
+            "description": "A deterministic fixture repository description",
+            "topics": [],
+            "homepage": None,
+            "default_branch": "main",
+            "archived": False,
+            "pushed_at": "2026-08-01T00:00:00Z",
+            "license": license_value,
+        }
+
+    def _get(self, path, *, optional=False, contents=False):
+        self.calls.append(path)
+        if path == BASE:
+            return deepcopy(self.metadata)
+        if path == f"{BASE}/readme":
+            return {"content": base64.b64encode(b"# Widget").decode()}
+        if path == f"{BASE}/releases/latest":
+            return None
+        if path == f"{BASE}/tags?per_page=1":
+            return []
+        prefix = f"{BASE}/contents"
+        if path.startswith(prefix):
+            raw_path = path.partition("?")[0][len(prefix):].lstrip("/")
+            directory = unquote(raw_path)
+            payload = self.overrides.get(directory, self.layout.get(directory, []))
+            if isinstance(payload, Exception):
+                raise payload
+            return deepcopy(payload)
+        raise AssertionError(f"Unexpected request: {path}")
+
+
+def collect(*paths, overrides=None, license_value=None):
+    client = RecordingClient(make_layout(*paths), overrides=overrides, license_value=license_value)
+    return client.fetch_repository("acme", "widget"), client
+
+
+@pytest.mark.parametrize("name", sorted(LICENSE_NAMES))
+def test_license_candidates_are_root_only_and_case_insensitive(name):
+    repository, _ = collect(name.swapcase())
+    assert repository.file_evidence["license"] is EvidenceState.PRESENT
+
+
+@pytest.mark.parametrize("directory", ["", ".github", "docs"])
+@pytest.mark.parametrize("name", sorted(CONTRIBUTING_NAMES))
+def test_contributing_candidates_in_every_locked_location(directory, name):
+    repository, _ = collect("/".join(part for part in (directory, name.swapcase()) if part))
+    assert repository.file_evidence["contributing"] is EvidenceState.PRESENT
+
+
+@pytest.mark.parametrize("directory", ["", ".github", "docs"])
+def test_security_candidate_in_every_locked_location(directory):
+    path = "/".join(part for part in (directory, "sEcUrItY.Md") if part)
+    repository, _ = collect(path)
+    assert repository.file_evidence["security"] is EvidenceState.PRESENT
+
+
+@pytest.mark.parametrize("directory", ["", ".github", "docs"])
+@pytest.mark.parametrize("name", sorted(CODE_OF_CONDUCT_NAMES))
+def test_code_of_conduct_candidates_in_every_locked_location(directory, name):
+    repository, _ = collect("/".join(part for part in (directory, name.swapcase()) if part))
+    assert repository.file_evidence["code_of_conduct"] is EvidenceState.PRESENT
+
+
+@pytest.mark.parametrize("name", ["bug.md", "feature.yml", "BuG.MD", "FeAtUrE.YmL"])
+def test_issue_template_candidates_are_direct_and_case_insensitive(name):
+    repository, client = collect(f".github/ISSUE_TEMPLATE/{name}")
+    assert repository.file_evidence["issue_template"] is EvidenceState.PRESENT
+    assert not any(f"/contents/.github/ISSUE_TEMPLATE/{name}" in call for call in client.calls)
+
+
+@pytest.mark.parametrize("directory", ["", ".github", "docs"])
+@pytest.mark.parametrize("name", sorted(PULL_REQUEST_TEMPLATE_NAMES))
+def test_single_pr_template_candidates_in_every_locked_location(directory, name):
+    repository, _ = collect("/".join(part for part in (directory, name.swapcase()) if part))
+    assert repository.file_evidence["pr_template"] is EvidenceState.PRESENT
+
+
+@pytest.mark.parametrize(
+    "directory",
+    ["PULL_REQUEST_TEMPLATE", ".github/PULL_REQUEST_TEMPLATE", "docs/PULL_REQUEST_TEMPLATE"],
+)
+@pytest.mark.parametrize("name", ["feature.md", "release.txt", "FeAtUrE.MD", "ReLeAsE.TxT"])
+def test_multiple_pr_template_candidates_are_direct_and_case_insensitive(directory, name):
+    repository, _ = collect(f"{directory}/{name}")
+    assert repository.file_evidence["pr_template"] is EvidenceState.PRESENT
+
+
+@pytest.mark.parametrize("path, key", [
+    ("vendor/SECURITY.md", "security"),
+    ("nested/CONTRIBUTING.md", "contributing"),
+    ("docs/nested/CODE_OF_CONDUCT.md", "code_of_conduct"),
+    (".github/issue_template/bug.md", "issue_template"),
+    (".GITHUB/ISSUE_TEMPLATE/bug.md", "issue_template"),
+    ("Docs/SECURITY.md", "security"),
+    ("root/ISSUE_TEMPLATE/bug.md", "issue_template"),
+    ("ISSUE_TEMPLATE/bug.md", "issue_template"),
+    ("docs/ISSUE_TEMPLATE/bug.md", "issue_template"),
+    (".github/ISSUE_TEMPLATE/nested/bug.md", "issue_template"),
+    ("PULL_REQUEST_TEMPLATE/nested/bug.md", "pr_template"),
+])
+def test_wrong_or_nested_locations_do_not_count(path, key):
+    repository, _ = collect(path)
+    assert repository.file_evidence[key] is EvidenceState.ABSENT
+
+
+@pytest.mark.parametrize("path, key", [
+    ("SECURITY", "security"),
+    ("SECURITY.rst", "security"),
+    ("SECURITY.txt", "security"),
+    ("CONTRIBUTING.txt", "contributing"),
+    ("CODE_OF_CONDUCT.txt", "code_of_conduct"),
+    ("CODE-OF-CONDUCT.md", "code_of_conduct"),
+    ("CONDUCT.md", "code_of_conduct"),
+    ("ISSUE_TEMPLATE.md", "issue_template"),
+    (".github/ISSUE_TEMPLATE/config.yml", "issue_template"),
+    (".github/ISSUE_TEMPLATE/CONFIG.YML", "issue_template"),
+    (".github/ISSUE_TEMPLATE/bug.yaml", "issue_template"),
+    (".github/ISSUE_TEMPLATE/bug.txt", "issue_template"),
+    (".github/ISSUE_TEMPLATE/.md", "issue_template"),
+    ("PULL_REQUEST_TEMPLATE/bug.rst", "pr_template"),
+])
+def test_excluded_names_and_extensions_do_not_count(path, key):
+    repository, _ = collect(path)
+    assert repository.file_evidence[key] is EvidenceState.ABSENT
+
+
+@pytest.mark.parametrize("path", [
+    "vendor/LICENSE",
+    ".github/LICENSE.md",
+    "docs/LICENSE.txt",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "COPYRIGHT",
+    "LICENSES/MIT.txt",
+])
+def test_excluded_license_names_and_locations_do_not_count(path):
+    repository, _ = collect(path)
+    assert repository.file_evidence["license"] is EvidenceState.ABSENT
+
+
+@pytest.mark.parametrize("entry_type, submodule", [
+    ("dir", False),
+    ("symlink", False),
+    ("submodule", False),
+    ("file", True),
+])
+def test_non_regular_security_entries_do_not_count(entry_type, submodule):
+    repository, _ = collect(("SECURITY.md", entry_type, submodule))
+    assert repository.file_evidence["security"] is EvidenceState.ABSENT
+
+
+def test_parent_directory_absence_is_proved_without_child_404_probes():
+    repository, client = collect()
+    assert all(state is EvidenceState.ABSENT for state in repository.file_evidence.values())
+    assert len(client.calls) == 5
+    assert not any("ISSUE_TEMPLATE" in call or "PULL_REQUEST_TEMPLATE" in call for call in client.calls)
+
+
+def test_parent_directory_wrong_type_is_absent_and_not_requested():
+    repository, client = collect((".github", "file", False))
+    assert repository.file_evidence["issue_template"] is EvidenceState.ABSENT
+    assert not any("/contents/.github?" in call for call in client.calls)
+
+
+def test_malformed_parent_entry_makes_affected_evidence_unknown():
+    malformed = [{"name": ".github", "path": "wrong/.github", "type": "dir"}]
+    repository, _ = collect(overrides={"": malformed})
+    assert repository.file_evidence["issue_template"] is EvidenceState.UNKNOWN
+    assert repository.file_evidence["license"] is EvidenceState.UNKNOWN
+
+
+@pytest.mark.parametrize("payload", [
+    {"name": "not-a-directory-list"},
+    [{"name": "SECURITY.md", "path": "SECURITY.md"}],
+    [entry("SECURITY.md"), entry("SECURITY.md", "dir")],
+])
+def test_invalid_or_contradictory_directory_shapes_are_unknown(payload):
+    repository, _ = collect(overrides={"": payload})
+    assert repository.file_evidence["security"] is EvidenceState.UNKNOWN
+
+
+def test_exactly_one_thousand_root_entries_cannot_prove_absence():
+    payload = [entry(f"filler-{index:04}.txt") for index in range(1_000)]
+    repository, _ = collect(overrides={"": payload})
+    assert repository.file_evidence["license"] is EvidenceState.UNKNOWN
+    assert repository.file_evidence["security"] is EvidenceState.UNKNOWN
+
+
+def test_positive_root_evidence_survives_one_thousand_entry_boundary():
+    payload = [entry("LICENSE")] + [entry(f"filler-{index:04}.txt") for index in range(999)]
+    repository, _ = collect(overrides={"": payload})
+    assert repository.file_evidence["license"] is EvidenceState.PRESENT
+
+
+def test_root_present_is_not_overturned_by_incomplete_github_directory():
+    layout = make_layout("CONTRIBUTING", ".github/placeholder.txt")
+    payload = [entry(f".github/filler-{index:04}.txt") for index in range(1_000)]
+    client = RecordingClient(layout, overrides={".github": payload})
+    repository = client.fetch_repository("acme", "widget")
+    assert repository.file_evidence["contributing"] is EvidenceState.PRESENT
+    assert repository.file_evidence["issue_template"] is EvidenceState.UNKNOWN
+
+
+def test_positive_issue_evidence_survives_one_thousand_entry_boundary():
+    layout = make_layout(".github/ISSUE_TEMPLATE/placeholder.md")
+    payload = [entry(".github/ISSUE_TEMPLATE/bug.md")] + [
+        entry(f".github/ISSUE_TEMPLATE/filler-{index:04}.txt") for index in range(999)
+    ]
+    client = RecordingClient(layout, overrides={".github/ISSUE_TEMPLATE": payload})
+    repository = client.fetch_repository("acme", "widget")
+    assert repository.file_evidence["issue_template"] is EvidenceState.PRESENT
+
+
+def test_one_thousand_issue_entries_without_candidate_are_unknown():
+    layout = make_layout(".github/ISSUE_TEMPLATE/placeholder.txt")
+    payload = [entry(f".github/ISSUE_TEMPLATE/filler-{index:04}.txt") for index in range(1_000)]
+    client = RecordingClient(layout, overrides={".github/ISSUE_TEMPLATE": payload})
+    repository = client.fetch_repository("acme", "widget")
+    assert repository.file_evidence["issue_template"] is EvidenceState.UNKNOWN
+
+
+def test_present_is_not_overturned_by_unknown_state():
+    assert combine_states(EvidenceState.PRESENT, EvidenceState.UNKNOWN) is EvidenceState.PRESENT
+
+
+def test_partial_internal_evidence_is_unknown_instead_of_absent():
+    repository = RepositoryData(
+        "acme", "widget", {"archived": False}, "# Widget", [], False, False,
+        file_evidence={"license": EvidenceState.ABSENT},
+    )
+    with pytest.raises(GitHubError, match="scoring was not performed"):
+        analyze(repository)
+
+
+def test_unreliable_default_branch_is_a_tool_error():
+    client = RecordingClient(make_layout())
+    client.metadata["default_branch"] = None
+    with pytest.raises(GitHubError, match="default branch"):
+        client.fetch_repository("acme", "widget")
+    assert client.calls == [BASE]
+
+
+def test_present_short_circuits_unneeded_docs_and_pr_directory_requests():
+    repository, client = collect(
+        "CONTRIBUTING",
+        "SECURITY.md",
+        "CODE_OF_CONDUCT",
+        "PULL_REQUEST_TEMPLATE.md",
+        ("docs", "dir", False),
+        ("PULL_REQUEST_TEMPLATE", "dir", False),
+    )
+    assert repository.file_evidence["pr_template"] is EvidenceState.PRESENT
+    assert not any("/contents/docs?" in call for call in client.calls)
+    assert not any("/contents/PULL_REQUEST_TEMPLATE?" in call for call in client.calls)
+
+
+def test_shared_github_directory_is_requested_for_other_unresolved_checks():
+    repository, client = collect("CONTRIBUTING", (".github", "dir", False))
+    assert repository.file_evidence["contributing"] is EvidenceState.PRESENT
+    assert any("/contents/.github?" in call for call in client.calls)
+
+
+def test_minimum_normal_request_budget_is_five():
+    _, client = collect()
+    assert client.calls == [
+        BASE,
+        f"{BASE}/readme",
+        f"{BASE}/contents?ref=main",
+        f"{BASE}/releases/latest",
+        f"{BASE}/tags?per_page=1",
+    ]
+    assert not any("git/trees" in call for call in client.calls)
+
+
+def test_maximum_normal_request_budget_is_eleven():
+    layout = make_layout(
+        (".github/ISSUE_TEMPLATE", "dir", False),
+        (".github/PULL_REQUEST_TEMPLATE", "dir", False),
+        ("docs/PULL_REQUEST_TEMPLATE", "dir", False),
+        ("PULL_REQUEST_TEMPLATE", "dir", False),
+    )
+    client = RecordingClient(layout)
+    repository = client.fetch_repository("acme", "widget")
+    assert all(state is not EvidenceState.UNKNOWN for state in repository.file_evidence.values())
+    assert len(client.calls) == 11
+    assert not any("community/profile" in call for call in client.calls)
+    assert not any(call.endswith((".md", ".yml", ".txt")) for call in client.calls)
+
+
+def test_stable_schema_ids_weights_and_total_are_unchanged():
+    expected = {
+        "contributing_file_present": 2,
+        "security_policy_present": 2,
+        "code_of_conduct_present": 1,
+        "issue_template_present": 1,
+        "pull_request_template_present": 1,
+    }
+    actual = {
+        CHECK_IDS[rule.key]: rule.points
+        for rules in SCORE_RULES.values()
+        for rule in rules
+        if CHECK_IDS[rule.key] in expected
+    }
+    assert actual == expected
+    assert sum(rule.points for rules in SCORE_RULES.values() for rule in rules) == 100
+    assert SCHEMA_VERSION == "1.0"
+
+
+def test_normal_output_shape_does_not_expose_internal_evidence_fields():
+    repository, _ = collect("LICENSE")
+    analysis = analyze(repository)
+    document = success_document(analysis, score(analysis), threshold=None, report_path=None)
+    assert set(document) == {
+        "schema_version", "tool", "repository", "result", "categories",
+        "blocking_issues", "warnings", "artifacts", "metadata",
+    }
+    encoded = json.dumps(document)
+    assert "file_evidence" not in encoded
+    assert "license_detection" not in encoded
+
+
+def test_metadata_license_does_not_replace_root_file_evidence():
+    detected = {"key": "mit", "name": "MIT License", "spdx_id": "MIT"}
+    repository, _ = collect(license_value=detected)
+    assert repository.license_detection is LicenseDetectionState.DETECTED
+    assert repository.file_evidence["license"] is EvidenceState.ABSENT
+
+
+@pytest.mark.parametrize("metadata_value, expected", [
+    (None, LicenseDetectionState.NOT_DETECTED),
+    ({"key": "mit", "name": "MIT License", "spdx_id": "MIT"}, LicenseDetectionState.DETECTED),
+    ("MIT", LicenseDetectionState.UNKNOWN),
+])
+def test_metadata_license_is_an_independent_internal_fact(metadata_value, expected):
+    repository, _ = collect(license_value=metadata_value)
+    assert repository.license_detection is expected
+
+
+def test_missing_metadata_license_is_unknown_without_affecting_file_score():
+    client = RecordingClient(make_layout("LICENSE"))
+    client.metadata.pop("license")
+    repository = client.fetch_repository("acme", "widget")
+    assert repository.license_detection is LicenseDetectionState.UNKNOWN
+    assert repository.file_evidence["license"] is EvidenceState.PRESENT
+
+
+@pytest.mark.parametrize("key, value", [
+    ("description", 123),
+    ("topics", None),
+    ("homepage", []),
+    ("archived", "false"),
+    ("pushed_at", "not-a-date"),
+])
+def test_invalid_scoring_metadata_is_unknown_tool_evidence(key, value):
+    client = RecordingClient(make_layout())
+    client.metadata[key] = value
+    with pytest.raises(GitHubError) as caught:
+        client.fetch_repository("acme", "widget")
+    assert caught.value.code == "github_response_invalid"
+
+
+def test_unknown_is_structured_exit_two_without_scoring_or_remediation(capsys, tmp_path):
+    evidence = {key: EvidenceState.ABSENT for key in SCORED_FILE_KEYS}
+    evidence["security"] = EvidenceState.UNKNOWN
+    repository = RepositoryData(
+        "acme", "widget", {"archived": False}, "# Widget", [], False, False,
+        file_evidence=evidence,
+    )
+    output = tmp_path / "report.md"
+    with (
+        patch("github_first_impression.cli.GitHubClient.fetch_repository", return_value=repository),
+        patch("github_first_impression.cli.score") as score_mock,
+        patch("github_first_impression.cli.render_markdown") as markdown_mock,
+    ):
+        code = main([
+            "https://github.com/acme/widget", "--format", "json", "--fail-under", "100",
+            "--output", str(output),
+        ])
+    captured = capsys.readouterr()
+    document = json.loads(captured.out)
+    assert code == 2
+    assert document["schema_version"] == "1.0"
+    assert document["result"]["status"] == "error"
+    assert document["result"]["score"] is None
+    assert document["result"]["grade"] is None
+    assert "categories" not in document
+    assert "blocking_issues" not in document
+    assert "warnings" not in document
+    assert "Missing" not in document["error"]["message"]
+    assert "missing" not in captured.err.casefold()
+    assert not output.exists()
+    score_mock.assert_not_called()
+    markdown_mock.assert_not_called()

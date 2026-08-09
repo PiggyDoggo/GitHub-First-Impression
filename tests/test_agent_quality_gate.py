@@ -344,13 +344,6 @@ def test_stable_ids_and_generated_issue_ids_are_unique():
     assert all(warning["check_id"] is None or warning["check_id"] in valid_check_ids for warning in document["warnings"])
     assert all(warning["source"] in {"repository", "analysis"} for warning in document["warnings"])
 
-    analysis.checks["tree_truncated"] = True
-    tree_document = success_document(analysis, result, threshold=None, report_path=None)
-    tree_warning = next(item for item in tree_document["warnings"] if item["id"] == "github_tree_truncated")
-    assert tree_warning["source"] == "analysis"
-    assert tree_warning["check_id"] is None
-
-
 def test_one_point_deficit_produces_one_blocking_issue():
     analysis = analyze(repository())
     checks = {rule.key: True for rules in SCORE_RULES.values() for rule in rules}
