@@ -22,6 +22,8 @@
 - Scope malformed Contents evidence to both the reported name and the validated direct-child path.
 - Preserve authentication failures from conditional Contents requests as immediate global tool errors.
 - Require an explicit exceeded/triggered signal before treating a 403 response body as rate limited.
+- Limit conditional Contents error recovery to approved HTTP statuses while keeping status internal.
+- Reject general-policy and negated rate-limit language as ordinary permission failures.
 
 ### Compatibility
 

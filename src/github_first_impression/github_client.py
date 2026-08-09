@@ -39,26 +39,19 @@ from .models import EvidenceState, LicenseDetectionState, RepositoryData
 
 API_ORIGIN = "https://api.github.com"
 _NOT_FOUND = object()
-_LOCALIZABLE_CONTENTS_ERRORS = frozenset(
-    {
-        ErrorCode.GITHUB_API_ERROR.value,
-        ErrorCode.GITHUB_NETWORK_ERROR.value,
-        ErrorCode.GITHUB_RATE_LIMIT.value,
-        ErrorCode.GITHUB_RESPONSE_INVALID.value,
-    }
-)
 _RATE_LIMIT_MESSAGE_PATTERNS = (
     re.compile(
-        r"\b(?:api|secondary) rate limit (?:has been )?(?:exceeded|triggered)\b",
+        r"^(?:api|secondary) rate limit (?:has been )?(?:exceeded|triggered)\b",
         re.I,
     ),
     re.compile(
-        r"\b(?:exceeded|triggered) (?:an? |the )?(?:api|secondary) rate limit\b",
+        r"^(?:you have|the caller has|this request(?: has)?) "
+        r"(?:exceeded|triggered) (?:an? |the )?(?:api|secondary) rate limit\b",
         re.I,
     ),
-    re.compile(r"\bsubject to (?:an? |the )?(?:api|secondary) rate limit\b", re.I),
     re.compile(
-        r"\b(?:triggered|subject to) (?:an? |the )?abuse detection mechanism\b",
+        r"^(?:you have|the caller has|this request(?: has)?) triggered "
+        r"(?:an? |the )?abuse detection mechanism\b",
         re.I,
     ),
 )
@@ -103,24 +96,34 @@ class GitHubClient:
                     ErrorCode.GITHUB_RESPONSE_INVALID,
                     "GitHub repository contents changed or could not be read reliably; scoring was not performed.",
                     True,
+                    _http_status=exc.code,
                 ) from exc
             if exc.code == 404:
                 raise GitHubError(
                     ErrorCode.REPOSITORY_NOT_FOUND,
                     "Repository not found. It may not exist, may be private, or you may not have access.",
+                    _http_status=exc.code,
                 ) from exc
             if _is_rate_limit_error(exc, headers, remaining):
                 message, details = _rate_limit_error(headers)
-                raise GitHubError(ErrorCode.GITHUB_RATE_LIMIT, message, True, details) from exc
+                raise GitHubError(
+                    ErrorCode.GITHUB_RATE_LIMIT,
+                    message,
+                    True,
+                    details,
+                    _http_status=exc.code,
+                ) from exc
             if exc.code == 401:
                 raise GitHubError(
                     ErrorCode.GITHUB_AUTHENTICATION_FAILED,
                     "GitHub rejected the token. Check it and try again. Requests have stopped.",
+                    _http_status=exc.code,
                 ) from exc
             raise GitHubError(
                 ErrorCode.GITHUB_API_ERROR,
                 f"GitHub API request failed (HTTP {exc.code}).",
                 exc.code >= 500,
+                _http_status=exc.code,
             ) from exc
         except http.client.IncompleteRead as exc:
             raise GitHubError(
@@ -213,7 +216,7 @@ class GitHubClient:
             try:
                 return self._directory(base, path, branch)
             except GitHubError as exc:
-                if str(exc.code) not in _LOCALIZABLE_CONTENTS_ERRORS:
+                if not _is_localizable_contents_error(exc):
                     raise
                 if exc.code == ErrorCode.GITHUB_RATE_LIMIT:
                     rate_failures.append((exc, frozenset(affected_keys)))
@@ -353,6 +356,20 @@ def _is_rate_limit_error(exc: urllib.error.HTTPError, headers: Any, remaining: A
         return False
     message = " ".join(payload["message"].split())
     return any(pattern.search(message) for pattern in _RATE_LIMIT_MESSAGE_PATTERNS)
+
+
+def _is_localizable_contents_error(error: GitHubError) -> bool:
+    code = str(error.code)
+    status = error._http_status
+    if code == ErrorCode.GITHUB_NETWORK_ERROR.value:
+        return True
+    if code == ErrorCode.GITHUB_RESPONSE_INVALID.value:
+        return status is None or status in {404, 409}
+    if code == ErrorCode.GITHUB_RATE_LIMIT.value:
+        return status in {403, 429}
+    if code == ErrorCode.GITHUB_API_ERROR.value:
+        return status == 403 or (status is not None and 500 <= status <= 599)
+    return False
 
 
 def _is_zero_header(value: Any) -> bool:

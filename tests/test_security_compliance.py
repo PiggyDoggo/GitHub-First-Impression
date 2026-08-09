@@ -31,6 +31,7 @@ def test_github_error_has_one_canonical_runtime_identity():
     assert error.message == "offline"
     assert error.retryable is True
     assert error.details == {"phase": "read"}
+    assert error._http_status is None
 
 
 def response(payload):
@@ -113,7 +114,8 @@ def test_secondary_rate_limit_official_message_is_classified_without_headers():
     "API rate limit exceeded for 192.0.2.1.",
     "You have exceeded a secondary rate limit.",
     "You have triggered an abuse detection mechanism.",
-    "This request is subject to a secondary rate limit.",
+    "This request triggered a secondary rate limit.",
+    "THIS REQUEST HAS TRIGGERED AN API RATE LIMIT.",
 ])
 def test_official_rate_limit_exceeded_or_triggered_messages_are_classified(message):
     payload = {"message": message}
@@ -149,6 +151,16 @@ def test_primary_rate_limit_header_does_not_reclassify_http_401():
 
 
 @pytest.mark.parametrize("payload", [
+    {"message": "All API requests are subject to an API rate limit, but this resource is forbidden."},
+    {"message": "Requests are subject to rate limits described in the documentation."},
+    {"message": "API users may be subject to a secondary rate limit."},
+    {"message": "The documentation explains when requests are subject to a secondary rate limit."},
+    {"message": "No rate limit was exceeded. Permission denied."},
+    {"message": "No API rate limit has been exceeded. Permission denied."},
+    {"message": "The caller has not exceeded the rate limit."},
+    {"message": "This request did not trigger a secondary rate limit."},
+    {"message": "This request is not subject to a secondary rate limit."},
+    {"message": "The secondary rate limit was not triggered."},
     {"message": "Access forbidden; this endpoint documents a rate limit for callers."},
     {"message": "Permission denied. See the rate limit documentation."},
     {"message": "This API has a rate limit, but access is forbidden for this resource."},
@@ -157,6 +169,7 @@ def test_primary_rate_limit_header_does_not_reclassify_http_401():
     {"message": "secondary"},
     {},
     {"message": None},
+    {"message": True},
     {"message": 123},
     {"message": []},
     {"message": {}},

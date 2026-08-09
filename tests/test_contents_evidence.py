@@ -1,6 +1,9 @@
 import base64
+import io
 import json
+import urllib.error
 from copy import deepcopy
+from email.message import Message
 from pathlib import PurePosixPath
 from unittest.mock import patch
 from urllib.parse import unquote
@@ -19,7 +22,7 @@ from github_first_impression.evidence import (
     SCORED_FILE_KEYS,
     combine_states,
 )
-from github_first_impression.github_client import GitHubClient, _NOT_FOUND
+from github_first_impression.github_client import API_ORIGIN, GitHubClient, _NOT_FOUND
 from github_first_impression.models import EvidenceState, LicenseDetectionState, RepositoryData
 from github_first_impression.scoring import CHECK_IDS, SCORE_RULES, score
 from github_first_impression.serialization import SCHEMA_VERSION, success_document
@@ -53,6 +56,51 @@ def make_layout(*items):
         if entry_type == "dir":
             directories.setdefault(path, {})
     return {path: list(children.values()) for path, children in directories.items()}
+
+
+def http_error(status, *, payload=None, headers=None):
+    body = None if payload is None else io.BytesIO(json.dumps(payload).encode())
+    return urllib.error.HTTPError(
+        f"{API_ORIGIN}{BASE}", status, "failure", headers or Message(), body,
+    )
+
+
+class HttpRouter:
+    def __init__(self, layout, *, overrides=None):
+        self.calls = []
+        self.routes = {
+            BASE: {
+                "html_url": "https://github.com/acme/widget",
+                "full_name": "acme/widget",
+                "description": "A deterministic fixture repository description",
+                "topics": [],
+                "homepage": None,
+                "default_branch": "main",
+                "private": False,
+                "archived": False,
+                "pushed_at": "2026-08-01T00:00:00Z",
+                "license": None,
+            },
+            f"{BASE}/readme": {
+                "type": "file",
+                "encoding": "base64",
+                "content": base64.b64encode(b"# Widget").decode(),
+            },
+            f"{BASE}/releases/latest": http_error(404),
+            f"{BASE}/tags?per_page=1": [],
+        }
+        for directory, payload in layout.items():
+            suffix = f"/{directory}" if directory else ""
+            self.routes[f"{BASE}/contents{suffix}?ref=main"] = payload
+        self.routes.update(overrides or {})
+
+    def __call__(self, request, *, timeout):
+        path = request.full_url.removeprefix(API_ORIGIN)
+        self.calls.append(path)
+        payload = self.routes[path]
+        if isinstance(payload, Exception):
+            raise payload
+        return io.BytesIO(json.dumps(payload).encode())
 
 
 class RecordingClient(GitHubClient):
@@ -503,7 +551,7 @@ def test_failed_root_pr_directory_is_rescued_by_later_github_template():
 
 
 def test_rate_limited_pr_location_is_rescued_before_rate_error_is_resolved():
-    error = GitHubError("github_rate_limit", "rate limited", True)
+    error = GitHubError("github_rate_limit", "rate limited", True, _http_status=429)
     repository, client = collect(
         ("PULL_REQUEST_TEMPLATE", "dir", False),
         ".github/PULL_REQUEST_TEMPLATE/valid.md",
@@ -514,7 +562,7 @@ def test_rate_limited_pr_location_is_rescued_before_rate_error_is_resolved():
 
 
 def test_unresolved_conditional_rate_limit_keeps_rate_limit_classification():
-    error = GitHubError("github_rate_limit", "rate limited", True)
+    error = GitHubError("github_rate_limit", "rate limited", True, _http_status=429)
     client = RecordingClient(
         make_layout(("PULL_REQUEST_TEMPLATE", "dir", False)),
         overrides={"PULL_REQUEST_TEMPLATE": error},
@@ -562,13 +610,14 @@ def test_failed_shared_directory_preserves_present_but_leaves_other_checks_unkno
     assert len(client.calls) <= 11
 
 
-@pytest.mark.parametrize("code", [
-    "github_network_error",
-    "github_api_error",
-    "github_response_invalid",
+@pytest.mark.parametrize("code, status", [
+    ("github_network_error", None),
+    ("github_api_error", 403),
+    ("github_api_error", 500),
+    ("github_response_invalid", None),
 ])
-def test_allowlisted_conditional_errors_can_still_be_rescued(code):
-    error = GitHubError(code, "conditional failure", True)
+def test_allowlisted_conditional_errors_can_still_be_rescued(code, status):
+    error = GitHubError(code, "conditional failure", True, _http_status=status)
     repository, client = collect(
         ("PULL_REQUEST_TEMPLATE", "dir", False),
         ".github/PULL_REQUEST_TEMPLATE/valid.md",
@@ -576,6 +625,177 @@ def test_allowlisted_conditional_errors_can_still_be_rescued(code):
     )
     assert repository.file_evidence["pr_template"] is EvidenceState.PRESENT
     assert client.calls.count(f"{BASE}/contents/PULL_REQUEST_TEMPLATE?ref=main") == 1
+
+
+@pytest.mark.parametrize("status", [400, 405, 418, 422])
+def test_unapproved_first_conditional_http_status_is_global_tool_error(
+    status, capsys, tmp_path,
+):
+    router = HttpRouter(
+        make_layout((".github", "dir", False)),
+        overrides={f"{BASE}/contents/.github?ref=main": http_error(status)},
+    )
+    output = tmp_path / "report.md"
+    with (
+        patch("urllib.request.urlopen", side_effect=router) as urlopen_mock,
+        patch("github_first_impression.cli.score") as score_mock,
+        patch("github_first_impression.cli.render_markdown") as markdown_mock,
+    ):
+        code = main([
+            "https://github.com/acme/widget", "--format", "json",
+            "--fail-under", "100", "--output", str(output),
+        ])
+    document = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert document["error"] == {
+        "code": "github_api_error",
+        "message": f"GitHub API request failed (HTTP {status}).",
+        "retryable": False,
+        "details": {},
+    }
+    assert document["result"]["score"] is None
+    assert document["result"]["grade"] is None
+    assert "categories" not in document
+    assert "blocking_issues" not in document
+    assert "warnings" not in document
+    assert "http_status" not in json.dumps(document)
+    assert not output.exists()
+    score_mock.assert_not_called()
+    markdown_mock.assert_not_called()
+    assert urlopen_mock.call_count == 4
+    assert router.calls == [
+        BASE,
+        f"{BASE}/readme",
+        f"{BASE}/contents?ref=main",
+        f"{BASE}/contents/.github?ref=main",
+    ]
+
+
+def test_unapproved_later_conditional_http_status_stops_before_possible_rescue():
+    layout = make_layout(
+        ("PULL_REQUEST_TEMPLATE", "dir", False),
+        ".github/PULL_REQUEST_TEMPLATE/valid.md",
+    )
+    router = HttpRouter(
+        layout,
+        overrides={
+            f"{BASE}/contents/PULL_REQUEST_TEMPLATE?ref=main": http_error(400),
+        },
+    )
+    with patch("urllib.request.urlopen", side_effect=router) as urlopen_mock:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient().fetch_repository("acme", "widget")
+    assert caught.value.code == "github_api_error"
+    assert caught.value.retryable is False
+    assert caught.value._http_status == 400
+    assert urlopen_mock.call_count == 5
+    assert router.calls == [
+        BASE,
+        f"{BASE}/readme",
+        f"{BASE}/contents?ref=main",
+        f"{BASE}/contents/.github?ref=main",
+        f"{BASE}/contents/PULL_REQUEST_TEMPLATE?ref=main",
+    ]
+    assert f"{BASE}/contents/.github/PULL_REQUEST_TEMPLATE?ref=main" not in router.calls
+    assert f"{BASE}/releases/latest" not in router.calls
+    assert f"{BASE}/tags?per_page=1" not in router.calls
+
+
+@pytest.mark.parametrize("status", [403, 404, 409, 500, 502, 503, 429])
+def test_approved_conditional_http_status_can_be_rescued_by_later_present(status):
+    layout = make_layout(
+        ("PULL_REQUEST_TEMPLATE", "dir", False),
+        ".github/PULL_REQUEST_TEMPLATE/valid.md",
+    )
+    payload = {"message": "Resource not accessible by integration"} if status == 403 else None
+    router = HttpRouter(
+        layout,
+        overrides={
+            f"{BASE}/contents/PULL_REQUEST_TEMPLATE?ref=main": http_error(
+                status, payload=payload,
+            ),
+        },
+    )
+    with patch("urllib.request.urlopen", side_effect=router) as urlopen_mock:
+        repository = GitHubClient().fetch_repository("acme", "widget")
+    assert repository.file_evidence["pr_template"] is EvidenceState.PRESENT
+    assert urlopen_mock.call_count == 8
+    assert router.calls == [
+        BASE,
+        f"{BASE}/readme",
+        f"{BASE}/contents?ref=main",
+        f"{BASE}/contents/.github?ref=main",
+        f"{BASE}/contents/PULL_REQUEST_TEMPLATE?ref=main",
+        f"{BASE}/contents/.github/PULL_REQUEST_TEMPLATE?ref=main",
+        f"{BASE}/releases/latest",
+        f"{BASE}/tags?per_page=1",
+    ]
+
+
+def test_real_conditional_http_401_is_global_and_stops_requests():
+    router = HttpRouter(
+        make_layout((".github", "dir", False)),
+        overrides={f"{BASE}/contents/.github?ref=main": http_error(401)},
+    )
+    with patch("urllib.request.urlopen", side_effect=router) as urlopen_mock:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient().fetch_repository("acme", "widget")
+    assert caught.value.code == "github_authentication_failed"
+    assert caught.value.retryable is False
+    assert caught.value._http_status == 401
+    assert urlopen_mock.call_count == 4
+    assert router.calls == [
+        BASE,
+        f"{BASE}/readme",
+        f"{BASE}/contents?ref=main",
+        f"{BASE}/contents/.github?ref=main",
+    ]
+
+
+def test_approved_conditional_network_error_can_be_rescued_by_later_present():
+    layout = make_layout(
+        ("PULL_REQUEST_TEMPLATE", "dir", False),
+        ".github/PULL_REQUEST_TEMPLATE/valid.md",
+    )
+    router = HttpRouter(
+        layout,
+        overrides={
+            f"{BASE}/contents/PULL_REQUEST_TEMPLATE?ref=main": urllib.error.URLError(
+                "offline",
+            ),
+        },
+    )
+    with patch("urllib.request.urlopen", side_effect=router) as urlopen_mock:
+        repository = GitHubClient().fetch_repository("acme", "widget")
+    assert repository.file_evidence["pr_template"] is EvidenceState.PRESENT
+    assert urlopen_mock.call_count == 8
+    assert router.calls[-3:] == [
+        f"{BASE}/contents/.github/PULL_REQUEST_TEMPLATE?ref=main",
+        f"{BASE}/releases/latest",
+        f"{BASE}/tags?per_page=1",
+    ]
+
+
+def test_unresolved_conditional_http_429_preserves_rate_limit_provenance():
+    router = HttpRouter(
+        make_layout(("PULL_REQUEST_TEMPLATE", "dir", False)),
+        overrides={
+            f"{BASE}/contents/PULL_REQUEST_TEMPLATE?ref=main": http_error(429),
+        },
+    )
+    with patch("urllib.request.urlopen", side_effect=router) as urlopen_mock:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient().fetch_repository("acme", "widget")
+    assert caught.value.code == "github_rate_limit"
+    assert caught.value.retryable is True
+    assert caught.value._http_status == 429
+    assert urlopen_mock.call_count == 4
+    assert router.calls == [
+        BASE,
+        f"{BASE}/readme",
+        f"{BASE}/contents?ref=main",
+        f"{BASE}/contents/PULL_REQUEST_TEMPLATE?ref=main",
+    ]
 
 
 def test_first_conditional_authentication_failure_is_global_and_stops_requests(capsys):
