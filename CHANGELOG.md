@@ -15,6 +15,10 @@
 - Treat a required 1,000-entry Contents response as incomplete for absence while preserving reliable positive evidence.
 - Preserve per-check positive-evidence short circuiting and use complete parent listings to avoid speculative child-directory requests.
 - Keep GitHub license metadata independent from the scored root license-file check.
+- Continue through the remaining locked locations after a conditional directory failure so later positive evidence can resolve the affected check.
+- Validate successful README, latest-release, and first-tag response shapes before using them for scoring.
+- Reject contradictory Contents entry types and enforce the public-repository boundary immediately after metadata is received.
+- Classify GitHub primary and secondary 403/429 rate-limit responses consistently without retrying them.
 
 ### Compatibility
 

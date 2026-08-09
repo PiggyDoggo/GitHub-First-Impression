@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import http.client
 import json
 import ssl
@@ -36,6 +37,7 @@ from .evidence import (
 from .models import EvidenceState, LicenseDetectionState, RepositoryData
 
 API_ORIGIN = "https://api.github.com"
+_NOT_FOUND = object()
 
 
 @dataclass
@@ -49,7 +51,7 @@ class GitHubClient:
         *,
         optional: bool = False,
         contents: bool = False,
-    ) -> Any | None:
+    ) -> Any:
         url = f"{API_ORIGIN}{path}"
         if not path.startswith("/") or not url.startswith(f"{API_ORIGIN}/"):
             raise GitHubError(
@@ -68,9 +70,10 @@ class GitHubClient:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 return json.load(response)
         except urllib.error.HTTPError as exc:
-            remaining = exc.headers.get("X-RateLimit-Remaining")
+            headers = exc.headers or {}
+            remaining = headers.get("X-RateLimit-Remaining")
             if exc.code == 404 and optional:
-                return None
+                return _NOT_FOUND
             if exc.code in {404, 409} and contents:
                 raise GitHubError(
                     ErrorCode.GITHUB_RESPONSE_INVALID,
@@ -82,8 +85,8 @@ class GitHubClient:
                     ErrorCode.REPOSITORY_NOT_FOUND,
                     "Repository not found. It may not exist, may be private, or you may not have access.",
                 ) from exc
-            if exc.code == 403 and remaining == "0":
-                message, details = _rate_limit_error(exc.headers)
+            if _is_rate_limit_error(exc, headers, remaining):
+                message, details = _rate_limit_error(headers)
                 raise GitHubError(ErrorCode.GITHUB_RATE_LIMIT, message, True, details) from exc
             if exc.code == 401:
                 raise GitHubError(
@@ -128,6 +131,7 @@ class GitHubClient:
                 "GitHub returned incomplete repository information.",
                 True,
             )
+        _validate_public_repository(metadata)
         _validate_scoring_metadata(metadata)
 
         branch = metadata.get("default_branch")
@@ -145,19 +149,17 @@ class GitHubClient:
         evidence, paths = self._collect_file_evidence(base, encoded_branch, root)
 
         release = self._get(f"{base}/releases/latest", optional=True)
-        if release is not None and not isinstance(release, dict):
-            raise GitHubError(ErrorCode.GITHUB_RESPONSE_INVALID, "GitHub returned invalid release information.", True)
+        has_release = _has_release(release)
         tags = self._get(f"{base}/tags?per_page=1")
-        if not isinstance(tags, list):
-            raise GitHubError(ErrorCode.GITHUB_RESPONSE_INVALID, "GitHub returned invalid tag information.", True)
+        has_tags = _has_tags(tags)
         return RepositoryData(
             owner=owner,
             name=name,
             metadata=metadata,
             readme=readme,
             paths=paths,
-            has_release=isinstance(release, dict),
-            has_tags=bool(tags),
+            has_release=has_release,
+            has_tags=has_tags,
             file_evidence=evidence,
             license_detection=_license_detection(metadata),
         )
@@ -175,12 +177,21 @@ class GitHubClient:
         root: DirectoryContents,
     ) -> tuple[dict[str, EvidenceState], list[str]]:
         sources: dict[str, list[EvidenceState]] = {key: [] for key in SCORED_FILE_KEYS}
+        rate_failures: list[tuple[GitHubError, frozenset[str]]] = []
 
         def add(key: str, state: EvidenceState) -> None:
             sources[key].append(state)
 
         def current(key: str) -> EvidenceState:
             return combine_states(*sources[key])
+
+        def conditional(path: str, affected_keys: tuple[str, ...]) -> DirectoryContents:
+            try:
+                return self._directory(base, path, branch)
+            except GitHubError as exc:
+                if exc.code == ErrorCode.GITHUB_RATE_LIMIT:
+                    rate_failures.append((exc, frozenset(affected_keys)))
+                return DirectoryContents(path, (), False, False, False, frozenset(), True)
 
         add("license", file_state(root, exact_names(LICENSE_NAMES)))
         add("contributing", file_state(root, exact_names(CONTRIBUTING_NAMES)))
@@ -200,7 +211,13 @@ class GitHubClient:
 
         github: DirectoryContents | None = None
         if github_state is EvidenceState.PRESENT:
-            github = self._directory(base, ".github", branch)
+            github = conditional(
+                ".github",
+                (
+                    "contributing", "security", "code_of_conduct", "pr_template",
+                    "workflows", "issue_template",
+                ),
+            )
             add("contributing", file_state(github, exact_names(CONTRIBUTING_NAMES)))
             add("security", file_state(github, exact_names(SECURITY_NAMES)))
             add("code_of_conduct", file_state(github, exact_names(CODE_OF_CONDUCT_NAMES)))
@@ -214,13 +231,13 @@ class GitHubClient:
             directory_state(github, "ISSUE_TEMPLATE") if github is not None else github_state
         )
         if issue_directory_state is EvidenceState.PRESENT:
-            issue_directory = self._directory(base, ".github/ISSUE_TEMPLATE", branch)
+            issue_directory = conditional(".github/ISSUE_TEMPLATE", ("issue_template",))
             add("issue_template", file_state(issue_directory, issue_template_name))
         else:
             add("issue_template", issue_directory_state)
 
         if root_pr_state is EvidenceState.PRESENT and current("pr_template") is not EvidenceState.PRESENT:
-            root_pr = self._directory(base, "PULL_REQUEST_TEMPLATE", branch)
+            root_pr = conditional("PULL_REQUEST_TEMPLATE", ("pr_template",))
             add("pr_template", file_state(root_pr, pull_request_template_name))
         elif root_pr_state is not EvidenceState.PRESENT:
             add("pr_template", root_pr_state)
@@ -229,7 +246,7 @@ class GitHubClient:
             directory_state(github, "PULL_REQUEST_TEMPLATE") if github is not None else github_state
         )
         if github_pr_state is EvidenceState.PRESENT and current("pr_template") is not EvidenceState.PRESENT:
-            github_pr = self._directory(base, ".github/PULL_REQUEST_TEMPLATE", branch)
+            github_pr = conditional(".github/PULL_REQUEST_TEMPLATE", ("pr_template",))
             add("pr_template", file_state(github_pr, pull_request_template_name))
         elif github_pr_state is not EvidenceState.PRESENT:
             add("pr_template", github_pr_state)
@@ -239,7 +256,7 @@ class GitHubClient:
         if docs_state is EvidenceState.PRESENT and any(
             current(key) is not EvidenceState.PRESENT for key in docs_keys
         ):
-            docs = self._directory(base, "docs", branch)
+            docs = conditional("docs", docs_keys)
             add("contributing", file_state(docs, exact_names(CONTRIBUTING_NAMES)))
             add("security", file_state(docs, exact_names(SECURITY_NAMES)))
             add("code_of_conduct", file_state(docs, exact_names(CODE_OF_CONDUCT_NAMES)))
@@ -250,12 +267,15 @@ class GitHubClient:
 
         docs_pr_state = directory_state(docs, "PULL_REQUEST_TEMPLATE") if docs is not None else docs_state
         if docs_pr_state is EvidenceState.PRESENT and current("pr_template") is not EvidenceState.PRESENT:
-            docs_pr = self._directory(base, "docs/PULL_REQUEST_TEMPLATE", branch)
+            docs_pr = conditional("docs/PULL_REQUEST_TEMPLATE", ("pr_template",))
             add("pr_template", file_state(docs_pr, pull_request_template_name))
         elif docs_pr_state is not EvidenceState.PRESENT:
             add("pr_template", docs_pr_state)
 
         evidence = {key: combine_states(*states) for key, states in sources.items()}
+        for error, affected_keys in rate_failures:
+            if any(evidence[key] is EvidenceState.UNKNOWN for key in affected_keys):
+                raise error
         paths = [entry.path for entry in root.entries]
         return evidence, paths
 
@@ -287,21 +307,95 @@ def _rate_limit_error(headers: Any) -> tuple[str, dict[str, Any]]:
     return message, details
 
 
-def _decode_readme(payload: Any | None) -> str | None:
-    if payload is None:
+def _is_rate_limit_error(exc: urllib.error.HTTPError, headers: Any, remaining: Any) -> bool:
+    if exc.code == 429 or remaining == "0":
+        return True
+    if exc.code != 403:
+        return False
+    if headers.get("Retry-After"):
+        return True
+    try:
+        raw = exc.read(65_537)
+        if not isinstance(raw, bytes) or len(raw) > 65_536:
+            return False
+        payload = json.loads(raw)
+    except (AttributeError, OSError, TypeError, ValueError, UnicodeDecodeError):
+        return False
+    if not isinstance(payload, dict) or not isinstance(payload.get("message"), str):
+        return False
+    message = payload["message"].casefold()
+    return "rate limit" in message or "abuse detection mechanism" in message
+
+
+def _decode_readme(payload: Any) -> str | None:
+    if payload is _NOT_FOUND:
         return None
-    if not isinstance(payload, dict) or not isinstance(payload.get("content"), str):
+    if (
+        not isinstance(payload, dict)
+        or payload.get("type") != "file"
+        or payload.get("encoding") != "base64"
+        or not isinstance(payload.get("content"), str)
+    ):
         raise GitHubError(ErrorCode.GITHUB_RESPONSE_INVALID, "GitHub returned invalid README information.", True)
     try:
         compact = "".join(payload["content"].split())
         raw = base64.b64decode(compact, validate=True)
         return raw.decode("utf-8")
-    except (ValueError, UnicodeDecodeError, TypeError) as exc:
+    except (binascii.Error, ValueError, UnicodeDecodeError, TypeError) as exc:
         raise GitHubError(
             ErrorCode.GITHUB_RESPONSE_INVALID,
             "GitHub returned invalid README information.",
             True,
         ) from exc
+
+
+def _has_release(payload: Any) -> bool:
+    if payload is _NOT_FOUND:
+        return False
+    if (
+        not isinstance(payload, dict)
+        or isinstance(payload.get("id"), bool)
+        or not isinstance(payload.get("id"), int)
+        or payload["id"] <= 0
+        or not isinstance(payload.get("tag_name"), str)
+        or not payload["tag_name"]
+    ):
+        raise GitHubError(ErrorCode.GITHUB_RESPONSE_INVALID, "GitHub returned invalid release information.", True)
+    return True
+
+
+def _has_tags(payload: Any) -> bool:
+    if not isinstance(payload, list):
+        raise GitHubError(ErrorCode.GITHUB_RESPONSE_INVALID, "GitHub returned invalid tag information.", True)
+    if not payload:
+        return False
+    first = payload[0]
+    commit = first.get("commit") if isinstance(first, dict) else None
+    if (
+        not isinstance(first, dict)
+        or not isinstance(first.get("name"), str)
+        or not first["name"]
+        or not isinstance(commit, dict)
+        or not isinstance(commit.get("sha"), str)
+        or not commit["sha"]
+    ):
+        raise GitHubError(ErrorCode.GITHUB_RESPONSE_INVALID, "GitHub returned invalid tag information.", True)
+    return True
+
+
+def _validate_public_repository(metadata: dict[str, Any]) -> None:
+    private = metadata.get("private")
+    if not isinstance(private, bool):
+        raise GitHubError(
+            ErrorCode.GITHUB_RESPONSE_INVALID,
+            "GitHub did not provide reliable repository visibility information.",
+            True,
+        )
+    if private:
+        raise GitHubError(
+            ErrorCode.INVALID_INPUT,
+            "GitHub First Impression only analyzes public repositories.",
+        )
 
 
 def _license_detection(metadata: dict[str, Any]) -> LicenseDetectionState:

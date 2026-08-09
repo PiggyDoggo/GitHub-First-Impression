@@ -10,7 +10,7 @@ import github_first_impression.cli as cli
 import github_first_impression.github_client as github_client
 from github_first_impression.analyzer import analyze
 from github_first_impression.errors import GitHubError
-from github_first_impression.github_client import API_ORIGIN, GitHubClient
+from github_first_impression.github_client import API_ORIGIN, GitHubClient, _NOT_FOUND
 from github_first_impression.models import RepositoryData
 from github_first_impression.report import render_markdown
 from github_first_impression.scoring import score
@@ -37,9 +37,10 @@ def response(payload):
     return JsonResponse(json.dumps(payload).encode())
 
 
-def http_error(code, headers=None):
+def http_error(code, headers=None, payload=None):
+    body = None if payload is None else io.BytesIO(json.dumps(payload).encode())
     return urllib.error.HTTPError(
-        f"{API_ORIGIN}/repos/acme/widget", code, "failure", headers or Message(), None
+        f"{API_ORIGIN}/repos/acme/widget", code, "failure", headers or Message(), body
     )
 
 
@@ -81,11 +82,80 @@ def test_rate_limit_stops_repository_requests_and_shows_local_time():
     assert "stopped making requests" in message
 
 
+@pytest.mark.parametrize("status, headers, payload", [
+    (429, Message(), None),
+    (403, Message(), {"message": "You have exceeded a secondary rate limit."}),
+])
+def test_primary_and_secondary_rate_limits_are_classified_without_retry(status, headers, payload):
+    if status == 429:
+        headers["X-RateLimit-Remaining"] = "0"
+    else:
+        headers["Retry-After"] = "60"
+    with patch("urllib.request.urlopen", side_effect=http_error(status, headers, payload)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert caught.value.code == "github_rate_limit"
+    assert caught.value.retryable is True
+    assert mocked.call_count == 1
+
+
+def test_secondary_rate_limit_official_message_is_classified_without_headers():
+    payload = {"message": "You have exceeded a secondary rate limit."}
+    with patch("urllib.request.urlopen", side_effect=http_error(403, payload=payload)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert caught.value.code == "github_rate_limit"
+    assert caught.value.retryable is True
+    assert mocked.call_count == 1
+
+
+def test_permission_403_is_not_misclassified_as_rate_limit():
+    payload = {"message": "Resource not accessible by integration"}
+    with patch("urllib.request.urlopen", side_effect=http_error(403, payload=payload)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert caught.value.code == "github_api_error"
+    assert caught.value.retryable is False
+    assert mocked.call_count == 1
+
+
+def test_malformed_rate_limit_headers_do_not_crash_or_retry():
+    headers = Message()
+    headers["Retry-After"] = "later"
+    headers["X-RateLimit-Reset"] = "not-a-timestamp"
+    with patch("urllib.request.urlopen", side_effect=http_error(429, headers)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert caught.value.code == "github_rate_limit"
+    assert caught.value.details == {"retry_after_seconds": "later"}
+    assert mocked.call_count == 1
+
+
+def test_429_is_structured_exit_two(capsys):
+    with patch("urllib.request.urlopen", side_effect=http_error(429)) as mocked:
+        code = cli.main([
+            "https://github.com/acme/widget", "--format", "json", "--fail-under", "100",
+        ])
+    document = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert document["error"]["code"] == "github_rate_limit"
+    assert document["error"]["retryable"] is True
+    assert document["result"]["score"] is None
+    assert document["result"]["grade"] is None
+    assert mocked.call_count == 1
+
+
 def test_404_stops_and_private_repository_has_friendly_error():
     with patch("urllib.request.urlopen", side_effect=http_error(404)) as mocked:
         with pytest.raises(GitHubError, match="private"):
             GitHubClient().fetch_repository("acme", "private")
     assert mocked.call_count == 1
+
+
+def test_optional_404_has_a_distinct_absence_sentinel():
+    with patch("urllib.request.urlopen", side_effect=http_error(404)):
+        result = GitHubClient()._get("/repos/acme/widget/readme", optional=True)
+    assert result is _NOT_FOUND
 
 
 @pytest.mark.parametrize("status", [404, 409])
