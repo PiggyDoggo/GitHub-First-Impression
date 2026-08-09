@@ -3,7 +3,9 @@ import io
 import json
 import urllib.error
 from copy import deepcopy
+from decimal import Decimal
 from email.message import Message
+from fractions import Fraction
 from pathlib import PurePosixPath
 from unittest.mock import patch
 from urllib.parse import unquote
@@ -22,13 +24,26 @@ from github_first_impression.evidence import (
     SCORED_FILE_KEYS,
     combine_states,
 )
-from github_first_impression.github_client import API_ORIGIN, GitHubClient, _NOT_FOUND
+from github_first_impression.github_client import (
+    API_ORIGIN,
+    GitHubClient,
+    _is_localizable_contents_error,
+    _NOT_FOUND,
+)
 from github_first_impression.models import EvidenceState, LicenseDetectionState, RepositoryData
 from github_first_impression.scoring import CHECK_IDS, SCORE_RULES, score
 from github_first_impression.serialization import SCHEMA_VERSION, success_document
 
 
 BASE = "/repos/acme/widget"
+
+
+class ExplodingNumericStatus:
+    def __eq__(self, other):
+        raise AssertionError("invalid status reached an equality comparison")
+
+    def __le__(self, other):
+        raise AssertionError("invalid status reached a range comparison")
 
 
 def entry(path, entry_type="file", *, submodule=False):
@@ -625,6 +640,100 @@ def test_allowlisted_conditional_errors_can_still_be_rescued(code, status):
     )
     assert repository.file_evidence["pr_template"] is EvidenceState.PRESENT
     assert client.calls.count(f"{BASE}/contents/PULL_REQUEST_TEMPLATE?ref=main") == 1
+
+
+@pytest.mark.parametrize("status", [
+    None,
+    True,
+    False,
+    403.0,
+    500.0,
+    503.5,
+    599.0,
+    "403",
+    "503",
+    Decimal("503"),
+    Fraction(503, 1),
+    ExplodingNumericStatus(),
+])
+def test_non_integer_api_status_is_not_localizable(status):
+    error = GitHubError("github_api_error", "invalid status", _http_status=status)
+    assert _is_localizable_contents_error(error) is False
+
+
+@pytest.mark.parametrize("code, status", [
+    ("github_api_error", 403),
+    ("github_api_error", 500),
+    ("github_api_error", 503),
+    ("github_api_error", 599),
+    ("github_rate_limit", 403),
+    ("github_rate_limit", 429),
+    ("github_response_invalid", 404),
+    ("github_response_invalid", 409),
+    ("github_response_invalid", None),
+    ("github_network_error", None),
+])
+def test_exact_code_and_integer_status_combinations_are_localizable(code, status):
+    error = GitHubError(code, "approved combination", _http_status=status)
+    assert _is_localizable_contents_error(error) is True
+
+
+@pytest.mark.parametrize("code, status", [
+    ("unknown_future_error", 403),
+    ("unknown_future_error", 500),
+    ("api_boundary_violation", 403),
+    ("repository_not_found", 404),
+    ("github_authentication_failed", 401),
+    ("github_network_error", 403),
+])
+def test_unapproved_code_and_status_combinations_are_not_localizable(code, status):
+    error = GitHubError(code, "unapproved combination", _http_status=status)
+    assert _is_localizable_contents_error(error) is False
+
+
+def test_internal_http_status_remains_keyword_only_and_absent_from_error_json(capsys):
+    error = GitHubError("github_api_error", "failed", False, {"phase": "read"})
+    assert error._http_status is None
+    with pytest.raises(TypeError):
+        GitHubError("github_api_error", "failed", False, {}, 403)
+
+    client = RecordingClient(
+        make_layout((".github", "dir", False)),
+        overrides={
+            ".github": GitHubError(
+                "github_api_error",
+                "failed",
+                _http_status=400,
+            ),
+        },
+    )
+    with patch("github_first_impression.cli.GitHubClient", return_value=client):
+        exit_code = main(["https://github.com/acme/widget", "--format", "json"])
+    document = json.loads(capsys.readouterr().out)
+    assert exit_code == 2
+    assert document["error"]["details"] == {}
+    assert "http_status" not in json.dumps(document)
+
+
+def test_non_integer_status_stops_before_a_later_present_can_rescue_it():
+    error = GitHubError("github_api_error", "invalid status", _http_status=503.5)
+    client = RecordingClient(
+        make_layout(
+            ("PULL_REQUEST_TEMPLATE", "dir", False),
+            ".github/PULL_REQUEST_TEMPLATE/valid.md",
+        ),
+        overrides={"PULL_REQUEST_TEMPLATE": error},
+    )
+    with pytest.raises(GitHubError) as caught:
+        client.fetch_repository("acme", "widget")
+    assert caught.value is error
+    assert client.calls == [
+        BASE,
+        f"{BASE}/readme",
+        f"{BASE}/contents?ref=main",
+        f"{BASE}/contents/.github?ref=main",
+        f"{BASE}/contents/PULL_REQUEST_TEMPLATE?ref=main",
+    ]
 
 
 @pytest.mark.parametrize("status", [400, 405, 418, 422])

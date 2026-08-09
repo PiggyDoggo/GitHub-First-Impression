@@ -41,17 +41,22 @@ API_ORIGIN = "https://api.github.com"
 _NOT_FOUND = object()
 _RATE_LIMIT_MESSAGE_PATTERNS = (
     re.compile(
-        r"^(?:api|secondary) rate limit (?:has been )?(?:exceeded|triggered)\b",
+        r"api rate limit (?:has been )?(?:exceeded|triggered)"
+        r"(?: for (?:\d{1,3}\.){3}\d{1,3})?[.!]?",
         re.I,
     ),
     re.compile(
-        r"^(?:you have|the caller has|this request(?: has)?) "
-        r"(?:exceeded|triggered) (?:an? |the )?(?:api|secondary) rate limit\b",
+        r"secondary rate limit (?:has been )?(?:exceeded|triggered)[.!]?",
         re.I,
     ),
     re.compile(
-        r"^(?:you have|the caller has|this request(?: has)?) triggered "
-        r"(?:an? |the )?abuse detection mechanism\b",
+        r"(?:you have|the caller has|this request(?: has)?) "
+        r"(?:exceeded|triggered) (?:an? |the )?(?:api|secondary) rate limit[.!]?",
+        re.I,
+    ),
+    re.compile(
+        r"(?:you have|the caller has|this request(?: has)?) triggered "
+        r"(?:an? |the )?abuse detection mechanism[.!]?",
         re.I,
     ),
 )
@@ -355,14 +360,16 @@ def _is_rate_limit_error(exc: urllib.error.HTTPError, headers: Any, remaining: A
     if not isinstance(payload, dict) or not isinstance(payload.get("message"), str):
         return False
     message = " ".join(payload["message"].split())
-    return any(pattern.search(message) for pattern in _RATE_LIMIT_MESSAGE_PATTERNS)
+    return any(pattern.fullmatch(message) for pattern in _RATE_LIMIT_MESSAGE_PATTERNS)
 
 
 def _is_localizable_contents_error(error: GitHubError) -> bool:
     code = str(error.code)
     status = error._http_status
+    if status is not None and type(status) is not int:
+        return False
     if code == ErrorCode.GITHUB_NETWORK_ERROR.value:
-        return True
+        return status is None
     if code == ErrorCode.GITHUB_RESPONSE_INVALID.value:
         return status is None or status in {404, 409}
     if code == ErrorCode.GITHUB_RATE_LIMIT.value:

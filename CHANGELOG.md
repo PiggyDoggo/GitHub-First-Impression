@@ -24,6 +24,8 @@
 - Require an explicit exceeded/triggered signal before treating a 403 response body as rate limited.
 - Limit conditional Contents error recovery to approved HTTP statuses while keeping status internal.
 - Reject general-policy and negated rate-limit language as ordinary permission failures.
+- Match only complete, approved rate-limit status sentences instead of accepted phrase prefixes.
+- Reject non-integer internal HTTP statuses before conditional error localization.
 
 ### Compatibility
 

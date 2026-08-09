@@ -111,11 +111,17 @@ def test_secondary_rate_limit_official_message_is_classified_without_headers():
 
 
 @pytest.mark.parametrize("message", [
+    "API rate limit exceeded.",
+    "API rate limit has been exceeded!",
     "API rate limit exceeded for 192.0.2.1.",
+    "Secondary rate limit exceeded.",
+    "SECONDARY RATE LIMIT HAS BEEN TRIGGERED!",
     "You have exceeded a secondary rate limit.",
+    "The caller has triggered an API rate limit!",
     "You have triggered an abuse detection mechanism.",
     "This request triggered a secondary rate limit.",
     "THIS REQUEST HAS TRIGGERED AN API RATE LIMIT.",
+    "  You   have exceeded a secondary rate limit.\n",
 ])
 def test_official_rate_limit_exceeded_or_triggered_messages_are_classified(message):
     payload = {"message": message}
@@ -180,6 +186,43 @@ def test_permission_or_incidental_rate_words_are_not_rate_limits(payload):
             GitHubClient()._get("/repos/acme/widget")
     assert caught.value.code == "github_api_error"
     assert caught.value.retryable is False
+    assert mocked.call_count == 1
+
+
+@pytest.mark.parametrize("message", [
+    "API rate limit exceeded errors are described in the documentation; permission denied.",
+    "API rate limit exceeded? No. This resource is forbidden.",
+    "API rate limit exceeded is an example response phrase, not the status of this request.",
+    "API rate limit triggered messages may occur in the future.",
+    "Secondary rate limit exceeded is a documentation heading; access is forbidden.",
+    "API rate limit exceeded\nis quoted here only as documentation.",
+    "You have exceeded a secondary rate limit is the example text in the manual, not this result.",
+    "API rate limit exceeded — documentation example only.",
+    "API rate limit exceeded: this is a quoted heading.",
+    "API rate limit exceeded; however, that phrase does not describe this request.",
+    "API rate limit exceeded (example response).",
+    "API rate limit exceeded if the quota is exhausted.",
+    "API rate limit exceeded messages can appear under heavy load.",
+    "API rate limit exceeded was the error returned by a different request.",
+    "API rate limit exceeded is not the current status.",
+    "Secondary rate limit triggered? No.",
+    "You have exceeded a secondary rate limit — quoted from the documentation.",
+    "The caller has triggered abuse detection is merely an example.",
+    "This request triggered a secondary rate limit would be the expected message.",
+    "API   RATE LIMIT EXCEEDED — DOCUMENTATION EXAMPLE ONLY.",
+    "API rate limit exceeded;\nthat was another request, not this one.",
+    "API rate limit exceeded     (example response).",
+    "'API rate limit exceeded' is a quoted heading.",
+    "\"You have exceeded a secondary rate limit\" is documentation text.",
+])
+def test_complete_rate_limit_phrases_reject_trailing_explanations(message):
+    payload = {"message": message}
+    with patch("urllib.request.urlopen", side_effect=http_error(403, payload=payload)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert caught.value.code == "github_api_error"
+    assert caught.value.retryable is False
+    assert caught.value._http_status == 403
     assert mocked.call_count == 1
 
 
