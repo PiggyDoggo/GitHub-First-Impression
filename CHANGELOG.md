@@ -19,6 +19,9 @@
 - Validate successful README, latest-release, and first-tag response shapes before using them for scoring.
 - Reject contradictory Contents entry types and enforce the public-repository boundary immediately after metadata is received.
 - Classify GitHub primary and secondary 403/429 rate-limit responses consistently without retrying them.
+- Scope malformed Contents evidence to both the reported name and the validated direct-child path.
+- Preserve authentication failures from conditional Contents requests as immediate global tool errors.
+- Require an explicit exceeded/triggered signal before treating a 403 response body as rate limited.
 
 ### Compatibility
 

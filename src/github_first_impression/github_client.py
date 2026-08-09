@@ -4,6 +4,7 @@ import base64
 import binascii
 import http.client
 import json
+import re
 import ssl
 import urllib.error
 import urllib.request
@@ -38,6 +39,29 @@ from .models import EvidenceState, LicenseDetectionState, RepositoryData
 
 API_ORIGIN = "https://api.github.com"
 _NOT_FOUND = object()
+_LOCALIZABLE_CONTENTS_ERRORS = frozenset(
+    {
+        ErrorCode.GITHUB_API_ERROR.value,
+        ErrorCode.GITHUB_NETWORK_ERROR.value,
+        ErrorCode.GITHUB_RATE_LIMIT.value,
+        ErrorCode.GITHUB_RESPONSE_INVALID.value,
+    }
+)
+_RATE_LIMIT_MESSAGE_PATTERNS = (
+    re.compile(
+        r"\b(?:api|secondary) rate limit (?:has been )?(?:exceeded|triggered)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:exceeded|triggered) (?:an? |the )?(?:api|secondary) rate limit\b",
+        re.I,
+    ),
+    re.compile(r"\bsubject to (?:an? |the )?(?:api|secondary) rate limit\b", re.I),
+    re.compile(
+        r"\b(?:triggered|subject to) (?:an? |the )?abuse detection mechanism\b",
+        re.I,
+    ),
+)
 
 
 @dataclass
@@ -189,6 +213,8 @@ class GitHubClient:
             try:
                 return self._directory(base, path, branch)
             except GitHubError as exc:
+                if str(exc.code) not in _LOCALIZABLE_CONTENTS_ERRORS:
+                    raise
                 if exc.code == ErrorCode.GITHUB_RATE_LIMIT:
                     rate_failures.append((exc, frozenset(affected_keys)))
                 return DirectoryContents(path, (), False, False, False, frozenset(), True)
@@ -308,11 +334,13 @@ def _rate_limit_error(headers: Any) -> tuple[str, dict[str, Any]]:
 
 
 def _is_rate_limit_error(exc: urllib.error.HTTPError, headers: Any, remaining: Any) -> bool:
-    if exc.code == 429 or remaining == "0":
+    if exc.code == 429:
         return True
     if exc.code != 403:
         return False
-    if headers.get("Retry-After"):
+    if _is_zero_header(remaining):
+        return True
+    if _is_retry_after_header(headers.get("Retry-After")):
         return True
     try:
         raw = exc.read(65_537)
@@ -323,8 +351,16 @@ def _is_rate_limit_error(exc: urllib.error.HTTPError, headers: Any, remaining: A
         return False
     if not isinstance(payload, dict) or not isinstance(payload.get("message"), str):
         return False
-    message = payload["message"].casefold()
-    return "rate limit" in message or "abuse detection mechanism" in message
+    message = " ".join(payload["message"].split())
+    return any(pattern.search(message) for pattern in _RATE_LIMIT_MESSAGE_PATTERNS)
+
+
+def _is_zero_header(value: Any) -> bool:
+    return isinstance(value, str) and value.strip() == "0"
+
+
+def _is_retry_after_header(value: Any) -> bool:
+    return isinstance(value, str) and value.strip().isdigit()
 
 
 def _decode_readme(payload: Any) -> str | None:

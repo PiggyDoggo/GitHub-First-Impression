@@ -126,13 +126,12 @@ def parse_directory(payload: Any, path: str) -> DirectoryContents:
     uncertain_names: set[str] = set()
     has_unscoped_errors = False
     for raw in payload:
-        entry, uncertain_name = _parse_entry(raw, path)
+        entry, entry_uncertain_names, unscoped_error = _parse_entry(raw, path)
         if entry is None:
             reliable = False
-            if uncertain_name is None:
+            uncertain_names.update(entry_uncertain_names)
+            if unscoped_error:
                 has_unscoped_errors = True
-            else:
-                uncertain_names.add(uncertain_name)
         elif entry.name in seen_names:
             reliable = False
             uncertain_names.add(entry.name)
@@ -233,24 +232,48 @@ def _can_prove_absence(
     )
 
 
-def _parse_entry(raw: Any, directory: str) -> tuple[ContentEntry | None, str | None]:
+def _parse_entry(
+    raw: Any,
+    directory: str,
+) -> tuple[ContentEntry | None, frozenset[str], bool]:
     if not isinstance(raw, dict):
-        return None, None
+        return None, frozenset(), True
     name = raw.get("name")
     path = raw.get("path")
     entry_type = raw.get("type")
-    if not isinstance(name, str) or not name or "/" in name:
-        return None, None
-    if not isinstance(path, str) or entry_type not in {"file", "dir", "symlink", "submodule"}:
-        return None, name
-    expected_path = f"{directory}/{name}" if directory else name
-    if path != expected_path:
-        return None, name
+    valid_name = (
+        isinstance(name, str)
+        and bool(name)
+        and "/" not in name
+        and name not in {".", ".."}
+    )
+    path_name = _direct_child_name(path, directory)
+    possible_names = frozenset(
+        candidate
+        for candidate in (name if valid_name else None, path_name)
+        if candidate is not None
+    )
+    if not valid_name or path_name is None or name != path_name:
+        return None, possible_names, not possible_names
+    if entry_type not in {"file", "dir", "symlink", "submodule"}:
+        return None, possible_names, False
     has_submodule_url = "submodule_git_url" in raw
     if has_submodule_url:
         submodule_url = raw.get("submodule_git_url")
         if not isinstance(submodule_url, str) or not submodule_url:
-            return None, name
+            return None, possible_names, False
         if entry_type not in {"file", "submodule"}:
-            return None, name
-    return ContentEntry(name, path, entry_type, has_submodule_url), None
+            return None, possible_names, False
+    return ContentEntry(name, path, entry_type, has_submodule_url), frozenset(), False
+
+
+def _direct_child_name(path: Any, directory: str) -> str | None:
+    if not isinstance(path, str) or not path or path.startswith("/"):
+        return None
+    parts = path.split("/")
+    if any(part in {"", ".", ".."} for part in parts):
+        return None
+    parent = directory.split("/") if directory else []
+    if len(parts) != len(parent) + 1 or parts[:-1] != parent:
+        return None
+    return parts[-1]

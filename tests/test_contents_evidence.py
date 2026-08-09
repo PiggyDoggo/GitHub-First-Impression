@@ -280,6 +280,98 @@ def test_unrelated_contradictory_entry_does_not_overturn_independent_positive():
     assert repository.file_evidence["security"] is EvidenceState.ABSENT
 
 
+@pytest.mark.parametrize("path, entry_type, key", [
+    ("LICENSE", "file", "license"),
+    ("tests", "dir", "tests"),
+    (".github", "dir", "workflows"),
+    ("docs", "dir", "docs"),
+])
+def test_reverse_root_name_path_conflict_makes_path_side_unknown(path, entry_type, key):
+    payload = [{"name": "unrelated", "path": path, "type": entry_type}]
+    repository, _ = collect(overrides={"": payload})
+    assert repository.file_evidence[key] is EvidenceState.UNKNOWN
+    independent_key = "security" if path in {"LICENSE", "tests"} else "license"
+    assert repository.file_evidence[independent_key] is EvidenceState.ABSENT
+
+
+def test_name_and_path_sides_of_root_conflict_are_both_unknown():
+    payload = [{"name": "LICENSE", "path": "tests", "type": "file"}]
+    repository, _ = collect(overrides={"": payload})
+    assert repository.file_evidence["license"] is EvidenceState.UNKNOWN
+    assert repository.file_evidence["tests"] is EvidenceState.UNKNOWN
+    assert repository.file_evidence["security"] is EvidenceState.ABSENT
+
+
+def test_candidate_name_with_unrelated_direct_path_is_unknown():
+    payload = [{"name": "LICENSE", "path": "unrelated", "type": "file"}]
+    repository, _ = collect(overrides={"": payload})
+    assert repository.file_evidence["license"] is EvidenceState.UNKNOWN
+    assert repository.file_evidence["security"] is EvidenceState.ABSENT
+
+
+@pytest.mark.parametrize("path, entry_type, key", [
+    (".github/CONTRIBUTING.md", "file", "contributing"),
+    (".github/SECURITY.md", "file", "security"),
+    (".github/CODE_OF_CONDUCT.md", "file", "code_of_conduct"),
+    (".github/workflows", "dir", "workflows"),
+    (".github/ISSUE_TEMPLATE", "dir", "issue_template"),
+    (".github/PULL_REQUEST_TEMPLATE", "dir", "pr_template"),
+])
+def test_reverse_github_name_path_conflict_is_scoped_to_path_side(path, entry_type, key):
+    payload = [{"name": "unrelated", "path": path, "type": entry_type}]
+    repository, _ = collect((".github", "dir", False), overrides={".github": payload})
+    assert repository.file_evidence[key] is EvidenceState.UNKNOWN
+    assert repository.file_evidence["license"] is EvidenceState.ABSENT
+
+
+@pytest.mark.parametrize("directory, path, key", [
+    (".github/ISSUE_TEMPLATE", ".github/ISSUE_TEMPLATE/bug.md", "issue_template"),
+    ("PULL_REQUEST_TEMPLATE", "PULL_REQUEST_TEMPLATE/bug.md", "pr_template"),
+    (
+        ".github/PULL_REQUEST_TEMPLATE",
+        ".github/PULL_REQUEST_TEMPLATE/bug.txt",
+        "pr_template",
+    ),
+    ("docs/PULL_REQUEST_TEMPLATE", "docs/PULL_REQUEST_TEMPLATE/bug.md", "pr_template"),
+])
+def test_reverse_template_name_path_conflict_is_unknown(directory, path, key):
+    payload = [{"name": "unrelated.rst", "path": path, "type": "file"}]
+    repository, _ = collect((directory, "dir", False), overrides={directory: payload})
+    assert repository.file_evidence[key] is EvidenceState.UNKNOWN
+    assert repository.file_evidence["license"] is EvidenceState.ABSENT
+
+
+@pytest.mark.parametrize("path", [
+    "docs/ISSUE_TEMPLATE/bug.md",
+    ".github/ISSUE_TEMPLATE/nested/bug.md",
+    "vendor/bug.md",
+    ".github/issue_template/bug.md",
+    "/.github/ISSUE_TEMPLATE/bug.md",
+    ".github/ISSUE_TEMPLATE/../bug.md",
+])
+def test_invalid_or_out_of_context_template_paths_do_not_pollute_by_basename(path):
+    payload = [{"name": "unrelated.rst", "path": path, "type": "file"}]
+    repository, _ = collect(
+        (".github/ISSUE_TEMPLATE", "dir", False),
+        overrides={".github/ISSUE_TEMPLATE": payload},
+    )
+    assert repository.file_evidence["issue_template"] is EvidenceState.ABSENT
+
+
+def test_independent_present_overrides_conflict_from_another_locked_location():
+    payload = [{
+        "name": "unrelated",
+        "path": ".github/CONTRIBUTING.md",
+        "type": "file",
+    }]
+    repository, _ = collect(
+        "CONTRIBUTING",
+        (".github", "dir", False),
+        overrides={".github": payload},
+    )
+    assert repository.file_evidence["contributing"] is EvidenceState.PRESENT
+
+
 def test_parent_directory_absence_is_proved_without_child_404_probes():
     repository, client = collect()
     assert all(state is EvidenceState.ABSENT for state in repository.file_evidence.values())
@@ -470,6 +562,68 @@ def test_failed_shared_directory_preserves_present_but_leaves_other_checks_unkno
     assert len(client.calls) <= 11
 
 
+@pytest.mark.parametrize("code", [
+    "github_network_error",
+    "github_api_error",
+    "github_response_invalid",
+])
+def test_allowlisted_conditional_errors_can_still_be_rescued(code):
+    error = GitHubError(code, "conditional failure", True)
+    repository, client = collect(
+        ("PULL_REQUEST_TEMPLATE", "dir", False),
+        ".github/PULL_REQUEST_TEMPLATE/valid.md",
+        overrides={"PULL_REQUEST_TEMPLATE": error},
+    )
+    assert repository.file_evidence["pr_template"] is EvidenceState.PRESENT
+    assert client.calls.count(f"{BASE}/contents/PULL_REQUEST_TEMPLATE?ref=main") == 1
+
+
+def test_first_conditional_authentication_failure_is_global_and_stops_requests(capsys):
+    error = GitHubError("github_authentication_failed", "token rejected")
+    client = RecordingClient(
+        make_layout((".github", "dir", False)),
+        overrides={".github": error},
+    )
+    with patch("github_first_impression.cli.GitHubClient", return_value=client):
+        code = main(["https://github.com/acme/widget", "--format", "json"])
+    document = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert document["error"]["code"] == "github_authentication_failed"
+    assert document["error"]["retryable"] is False
+    assert document["result"]["score"] is None
+    assert document["result"]["grade"] is None
+    assert client.calls == [
+        BASE,
+        f"{BASE}/readme",
+        f"{BASE}/contents?ref=main",
+        f"{BASE}/contents/.github?ref=main",
+    ]
+
+
+def test_later_conditional_authentication_failure_stops_remaining_requests():
+    error = GitHubError("github_authentication_failed", "token rejected")
+    client = RecordingClient(
+        make_layout(
+            (".github/ISSUE_TEMPLATE", "dir", False),
+            ("PULL_REQUEST_TEMPLATE", "dir", False),
+            ("docs", "dir", False),
+        ),
+        overrides={".github/ISSUE_TEMPLATE": error},
+    )
+    with pytest.raises(GitHubError) as caught:
+        client.fetch_repository("acme", "widget")
+    assert caught.value.code == "github_authentication_failed"
+    assert client.calls == [
+        BASE,
+        f"{BASE}/readme",
+        f"{BASE}/contents?ref=main",
+        f"{BASE}/contents/.github?ref=main",
+        f"{BASE}/contents/.github/ISSUE_TEMPLATE?ref=main",
+    ]
+    assert f"{BASE}/releases/latest" not in client.calls
+    assert f"{BASE}/tags?per_page=1" not in client.calls
+
+
 def test_minimum_normal_request_budget_is_five():
     _, client = collect()
     assert client.calls == [
@@ -595,6 +749,16 @@ def test_missing_or_invalid_private_metadata_stops_after_metadata(private):
     assert client.calls == [BASE]
 
 
+@pytest.mark.parametrize("private", [None, 1])
+def test_literal_null_or_integer_one_private_metadata_is_invalid(private):
+    client = RecordingClient(make_layout())
+    client.metadata["private"] = private
+    with pytest.raises(GitHubError) as caught:
+        client.fetch_repository("acme", "widget")
+    assert caught.value.code == "github_response_invalid"
+    assert client.calls == [BASE]
+
+
 def test_private_repository_is_structured_exit_two_and_stops_after_metadata(capsys):
     client = RecordingClient(make_layout())
     client.metadata["private"] = True
@@ -617,16 +781,21 @@ def test_private_repository_is_structured_exit_two_and_stops_after_metadata(caps
 @pytest.mark.parametrize("path, payload", [
     (f"{BASE}/readme", {"type": "dir", "encoding": "base64", "content": ""}),
     (f"{BASE}/readme", {"type": "file", "encoding": "none", "content": ""}),
+    (f"{BASE}/readme", {"type": "file", "encoding": "base64"}),
+    (f"{BASE}/readme", {"type": "file", "encoding": "base64", "content": None}),
     (f"{BASE}/readme", {"type": "file", "encoding": "base64", "content": 123}),
     (f"{BASE}/readme", {"type": "file", "encoding": "base64", "content": "%%%"}),
     (f"{BASE}/releases/latest", {}),
     (f"{BASE}/releases/latest", None),
     (f"{BASE}/releases/latest", []),
+    (f"{BASE}/releases/latest", {"id": True, "tag_name": "v1"}),
     (f"{BASE}/releases/latest", {"id": "1", "tag_name": "v1"}),
     (f"{BASE}/releases/latest", {"id": 0, "tag_name": "v1"}),
     (f"{BASE}/tags?per_page=1", None),
     (f"{BASE}/tags?per_page=1", [None]),
     (f"{BASE}/tags?per_page=1", [{}]),
+    (f"{BASE}/tags?per_page=1", [{"name": "v1"}]),
+    (f"{BASE}/tags?per_page=1", [{"name": "v1", "commit": {"sha": 123}}]),
     (f"{BASE}/tags?per_page=1", {"name": "v1"}),
 ])
 def test_malformed_fixed_scoring_response_is_structured_exit_two(
@@ -663,6 +832,35 @@ def test_valid_release_and_first_tag_responses_remain_present():
     })
     assert repository.has_release is True
     assert repository.has_tags is True
+
+
+def test_reverse_path_conflict_is_structured_unknown_without_scoring(capsys, tmp_path):
+    client = RecordingClient(
+        make_layout(),
+        overrides={"": [{"name": "unrelated", "path": "LICENSE", "type": "file"}]},
+    )
+    output = tmp_path / "report.md"
+    with (
+        patch("github_first_impression.cli.GitHubClient", return_value=client),
+        patch("github_first_impression.cli.score") as score_mock,
+        patch("github_first_impression.cli.render_markdown") as markdown_mock,
+    ):
+        code = main([
+            "https://github.com/acme/widget", "--format", "json",
+            "--fail-under", "100", "--output", str(output),
+        ])
+    document = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert document["result"]["status"] == "error"
+    assert document["result"]["score"] is None
+    assert document["result"]["grade"] is None
+    assert "categories" not in document
+    assert "blocking_issues" not in document
+    assert "warnings" not in document
+    assert "missing" not in document["error"]["message"].casefold()
+    assert not output.exists()
+    score_mock.assert_not_called()
+    markdown_mock.assert_not_called()
 
 
 def test_unknown_is_structured_exit_two_without_scoring_or_remediation(capsys, tmp_path):

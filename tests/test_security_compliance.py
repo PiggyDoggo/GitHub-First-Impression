@@ -109,6 +109,67 @@ def test_secondary_rate_limit_official_message_is_classified_without_headers():
     assert mocked.call_count == 1
 
 
+@pytest.mark.parametrize("message", [
+    "API rate limit exceeded for 192.0.2.1.",
+    "You have exceeded a secondary rate limit.",
+    "You have triggered an abuse detection mechanism.",
+    "This request is subject to a secondary rate limit.",
+])
+def test_official_rate_limit_exceeded_or_triggered_messages_are_classified(message):
+    payload = {"message": message}
+    with patch("urllib.request.urlopen", side_effect=http_error(403, payload=payload)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert caught.value.code == "github_rate_limit"
+    assert caught.value.retryable is True
+    assert mocked.call_count == 1
+
+
+def test_valid_retry_after_is_a_secondary_rate_limit_signal():
+    headers = Message()
+    headers["retry-after"] = "60"
+    payload = {"message": "Resource not accessible by integration"}
+    with patch("urllib.request.urlopen", side_effect=http_error(403, headers, payload)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert caught.value.code == "github_rate_limit"
+    assert caught.value.details == {"retry_after_seconds": 60}
+    assert mocked.call_count == 1
+
+
+def test_primary_rate_limit_header_does_not_reclassify_http_401():
+    headers = Message()
+    headers["X-RateLimit-Remaining"] = "0"
+    with patch("urllib.request.urlopen", side_effect=http_error(401, headers)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert caught.value.code == "github_authentication_failed"
+    assert caught.value.retryable is False
+    assert mocked.call_count == 1
+
+
+@pytest.mark.parametrize("payload", [
+    {"message": "Access forbidden; this endpoint documents a rate limit for callers."},
+    {"message": "Permission denied. See the rate limit documentation."},
+    {"message": "This API has a rate limit, but access is forbidden for this resource."},
+    {"message": "Resource not accessible by integration"},
+    {"message": "limit"},
+    {"message": "secondary"},
+    {},
+    {"message": None},
+    {"message": 123},
+    {"message": []},
+    {"message": {}},
+])
+def test_permission_or_incidental_rate_words_are_not_rate_limits(payload):
+    with patch("urllib.request.urlopen", side_effect=http_error(403, payload=payload)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert caught.value.code == "github_api_error"
+    assert caught.value.retryable is False
+    assert mocked.call_count == 1
+
+
 def test_permission_403_is_not_misclassified_as_rate_limit():
     payload = {"message": "Resource not accessible by integration"}
     with patch("urllib.request.urlopen", side_effect=http_error(403, payload=payload)) as mocked:
@@ -128,6 +189,19 @@ def test_malformed_rate_limit_headers_do_not_crash_or_retry():
             GitHubClient()._get("/repos/acme/widget")
     assert caught.value.code == "github_rate_limit"
     assert caught.value.details == {"retry_after_seconds": "later"}
+    assert mocked.call_count == 1
+
+
+def test_malformed_403_rate_headers_do_not_create_a_false_rate_limit():
+    headers = Message()
+    headers["Retry-After"] = "later"
+    headers["X-RateLimit-Remaining"] = "not-a-number"
+    payload = {"message": "Permission denied. See the rate limit documentation."}
+    with patch("urllib.request.urlopen", side_effect=http_error(403, headers, payload)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert caught.value.code == "github_api_error"
+    assert caught.value.retryable is False
     assert mocked.call_count == 1
 
 
