@@ -43,14 +43,14 @@ github-first-impression \
   --fail-under 80
 ```
 
-Selected fields from an actual run on August 3, 2026 are shown below. The full document also contains every category, scored check, and metadata; repository changes can change the result.
+An abbreviated JSON document has the following shape. The full document also contains every category, scored check, and metadata.
 
 ```json
 {
   "schema_version": "1.0",
   "tool": {
     "name": "github-first-impression",
-    "version": "0.2.1"
+    "version": "0.3.0"
   },
   "repository": {
     "url": "https://github.com/psf/requests",
@@ -168,6 +168,28 @@ Grades are Excellent (90–100), Good (75–89), Fair (60–74), Weak (40–59),
 
 The score is most useful for finding missing repository-presentation signals. It should not be used as an absolute ranking between unrelated projects.
 
+### Repository file evidence
+
+Version 0.3.0 evaluates the default branch through bounded GitHub Contents API requests. It does not recursively traverse the repository. A scored file is present only when a locked location contains a matching direct entry with `type == "file"` and no `submodule_git_url`; directories, symlinks, and submodules do not count.
+
+The license check accepts only these case-insensitive names in the repository root: `LICENSE`, `LICENSE.md`, `LICENSE.txt`, `LICENSE.rst`, `LICENCE`, `LICENCE.md`, `LICENCE.txt`, `LICENCE.rst`, `COPYING`, `COPYING.txt`, and `UNLICENSE`. GitHub's repository license metadata is not a substitute for this file evidence.
+
+Community-file checks use these finite locations and names:
+
+| Check | Locations and accepted names |
+| --- | --- |
+| Contributing | Root, `.github/`, or `docs/`: `CONTRIBUTING`, `CONTRIBUTING.md`, `CONTRIBUTING.rst` |
+| Security policy | Root, `.github/`, or `docs/`: `SECURITY.md` |
+| Code of conduct | Root, `.github/`, or `docs/`: `CODE_OF_CONDUCT`, `CODE_OF_CONDUCT.md`, `CODE_OF_CONDUCT.rst` |
+| Issue template | Direct `.md` or `.yml` files in `.github/ISSUE_TEMPLATE/`, excluding `config.yml` |
+| Pull request template | `PULL_REQUEST_TEMPLATE`, `PULL_REQUEST_TEMPLATE.md`, or `PULL_REQUEST_TEMPLATE.txt` in root, `.github/`, or `docs/`; or direct `.md`/`.txt` files in the corresponding `PULL_REQUEST_TEMPLATE/` directory |
+
+Candidate filenames and extensions are matched case-insensitively. Locked directory spellings are exact. Account-level default files inherited from a public `.github` repository are not counted, and the tool does not request the Community Profile API or read community-file bodies.
+
+File evidence is evaluated as present, absent, or unknown. A reliable positive entry proves presence even when another location is unavailable. Absence requires complete, trustworthy listings for every applicable location. A required Contents response with exactly 1,000 entries, an invalid response, or unavailable required data instead makes the audit a tool error: no numeric score or grade is produced, `--fail-under` is not evaluated, and the process exits with code `2`.
+
+Each normal single-repository analysis uses five fixed API requests and up to six conditional directory requests, for a bounded total of 5–11 requests. Complete parent listings suppress unnecessary child-directory probes, and positive evidence can short-circuit later requests for the same check.
+
 ## Limitations
 
 GitHub First Impression does not verify:
@@ -184,7 +206,7 @@ Additional boundaries:
 - Non-English READMEs and unconventional headings may be underestimated.
 - Information available only in external documentation may not earn README points.
 - File presence does not prove that a policy, test suite, or configuration is effective.
-- GitHub may truncate very large repository trees, causing files to be missed.
+- A required Contents directory containing 1,000 or more entries cannot prove absence, so the audit returns a tool error unless reliable positive evidence resolves every affected scored check.
 - Private repositories and bulk repository discovery are intentionally unsupported.
 
 ## Responsible use

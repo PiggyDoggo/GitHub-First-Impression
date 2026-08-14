@@ -1,5 +1,6 @@
 from github_first_impression.analyzer import analyze
-from github_first_impression.models import RepositoryData
+from github_first_impression.evidence import SCORED_FILE_KEYS
+from github_first_impression.models import EvidenceState, RepositoryData
 
 
 def make_repo(readme):
@@ -40,12 +41,14 @@ def test_empty_repository_is_analyzable():
     assert not result.checks["readme"]
 
 
-def test_trust_filenames_ignore_case_and_allow_extensions():
+def test_analyzer_uses_collected_file_evidence():
     repo = make_repo(None)
-    repo.paths = ["LiCeNsE.RsT", "docs/SECURITY.TXT", "CODE_OF_CONDUCT.RST"]
+    repo.file_evidence = {key: EvidenceState.ABSENT for key in SCORED_FILE_KEYS}
+    repo.file_evidence["license"] = EvidenceState.PRESENT
+    repo.file_evidence["code_of_conduct"] = EvidenceState.PRESENT
     result = analyze(repo)
     assert result.checks["license"]
-    assert result.checks["security"]
+    assert not result.checks["security"]
     assert result.checks["code_of_conduct"]
 
 

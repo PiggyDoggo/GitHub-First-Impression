@@ -55,6 +55,8 @@ The loop is:
 4. Repeat until exit `0` before committing.
 5. On exit `2`, handle the tool error separately; it is not a quality-gate failure.
 
+An exit `2` can also mean that scored GitHub Contents evidence was unavailable or incomplete. Do not interpret that result as a missing repository file, do not apply remediation from a previous run, and do not evaluate the configured score threshold.
+
 ## GitHub Actions
 
 Run the gate before merging a pull request and again before a release. A minimal job can install the published CLI and audit the current public repository:

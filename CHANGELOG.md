@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.3.0
+
+### Changed
+
+- Replace arbitrary-depth Git tree inspection with bounded default-branch Contents API evidence.
+- Restrict license and community-file scoring to their documented root or GitHub-standard locations, exact candidate names, and direct ordinary files.
+- Use at most eleven normal API requests per repository: five fixed requests and up to six conditional directory requests.
+- Keep latest release and first tag as separate fixed requests.
+
+### Reliability
+
+- Treat incomplete, malformed, contradictory, or unavailable scored file evidence as a structured tool error instead of scoring it as absent.
+- Treat a required 1,000-entry Contents response as incomplete for absence while preserving reliable positive evidence.
+- Preserve per-check positive-evidence short circuiting and use complete parent listings to avoid speculative child-directory requests.
+- Keep GitHub license metadata independent from the scored root license-file check.
+- Continue through the remaining locked locations after a conditional directory failure so later positive evidence can resolve the affected check.
+- Validate successful README, latest-release, and first-tag response shapes before using them for scoring.
+- Reject contradictory Contents entry types and enforce the public-repository boundary immediately after metadata is received.
+- Classify GitHub primary and secondary 403/429 rate-limit responses consistently without retrying them.
+- Scope malformed Contents evidence to both the reported name and the validated direct-child path.
+- Preserve authentication failures from conditional Contents requests as immediate global tool errors.
+- Require an explicit exceeded/triggered signal before treating a 403 response body as rate limited.
+- Limit conditional Contents error recovery to approved HTTP statuses while keeping status internal.
+- Reject general-policy and negated rate-limit language as ordinary permission failures.
+- Match only complete, approved rate-limit status sentences instead of accepted phrase prefixes.
+- Reject non-integer internal HTTP statuses before conditional error localization.
+- Parse `Retry-After` once as bounded ASCII seconds and ignore invalid values without changing 429 classification.
+- Ignore invalid or out-of-range rate-limit reset timestamps without overriding established rate-limit errors.
+
+### Compatibility
+
+- Preserve JSON schema version 1.0, all existing check IDs and weights, the 100-point scale, and the 0/1/2 exit-code contract.
+- Do not request the Community Profile API, read community-file bodies, or add externally consumable fields.
+
 ## 0.2.3
 
 ### Fixed

@@ -1,7 +1,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any
+
+
+class EvidenceState(StrEnum):
+    PRESENT = "present"
+    ABSENT = "absent"
+    UNKNOWN = "unknown"
+
+
+class LicenseDetectionState(StrEnum):
+    DETECTED = "detected"
+    NOT_DETECTED = "not_detected"
+    UNKNOWN = "unknown"
 
 
 @dataclass
@@ -14,6 +27,8 @@ class RepositoryData:
     has_release: bool
     has_tags: bool
     tree_truncated: bool = False
+    file_evidence: dict[str, EvidenceState] = field(default_factory=dict)
+    license_detection: LicenseDetectionState = LicenseDetectionState.UNKNOWN
 
 
 @dataclass

@@ -107,11 +107,11 @@ def test_agent_examples_cover_supported_workflows():
 
 
 def test_release_version_schema_and_changelog():
-    assert __version__ == "0.2.3"
+    assert __version__ == "0.3.0"
     assert SCHEMA_VERSION == "1.0"
     changelog = read(ROOT / "CHANGELOG.md")
-    assert "## 0.2.3" in changelog
-    assert "0.2.3 has been published" not in changelog
+    assert "## 0.3.0" in changelog
+    assert "0.3.0 has been published" not in changelog
 
 
 def test_workflows_use_supported_official_actions():

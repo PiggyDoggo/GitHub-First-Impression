@@ -12,7 +12,7 @@ Every document contains:
 }
 ```
 
-`schema_version` describes this output contract independently from the tool version. Within the 0.2.x tool series, existing fields will not be removed and their meanings will not change. New fields may be added. A breaking output change requires a new `schema_version`. Consumers should ignore unknown fields.
+`schema_version` describes this output contract independently from the tool version. Version 0.3.0 retains schema `1.0`: existing fields, stable check IDs, and their normal success shapes remain unchanged. A breaking output change requires a new `schema_version`. Consumers should ignore unknown fields.
 
 ## Successful analysis
 
@@ -60,7 +60,7 @@ When a configured threshold fails, `blocking_issues` contains one to five of the
 
 These entries are prioritization hints, not absolute safety blockers and not a promise that fixing only the listed items will pass the gate.
 
-`warnings` contains selected non-blocking signals such as missing README images or contribution guidance, an unusually long README, or a GitHub file tree that was truncated. Warning IDs are stable and unique within the list. `source` is `repository` for a repository presentation observation and `analysis` for a tool or API limitation. A warning tied to a scored rule has a valid `check_id`; metadata warnings may use `null`. Warnings never affect the exit code. These arrays are empty when there are no applicable items.
+`warnings` contains selected non-blocking signals such as missing README images or contribution guidance, or an unusually long README. Warning IDs are stable and unique within the list. `source` is `repository` for a repository presentation observation and `analysis` for a tool or API limitation. A warning tied to a scored rule has a valid `check_id`; metadata warnings may use `null`. Warnings never affect the exit code. These arrays are empty when there are no applicable items.
 
 ## Error documents
 
@@ -95,6 +95,8 @@ Stable error codes currently include:
 - `json_serialization_error`
 
 `retryable` indicates whether a later attempt may reasonably succeed; the tool itself does not automatically retry. `details` is an object and may contain structured context such as `reset_at`. It never contains request headers or tokens.
+
+Scored repository-file evidence is internally present, absent, or unknown. Unknown evidence is a tool error rather than a failed check. This includes a required GitHub Contents response that is unavailable, malformed, contradictory, or exactly 1,000 entries without enough reliable positive evidence. In that path, `result.score` and `result.grade` are `null`; categories, remediation, and blocking issues are not generated, and `--fail-under` is not evaluated.
 
 ## Null values
 
