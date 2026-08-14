@@ -26,6 +26,7 @@
 - Reject general-policy and negated rate-limit language as ordinary permission failures.
 - Match only complete, approved rate-limit status sentences instead of accepted phrase prefixes.
 - Reject non-integer internal HTTP statuses before conditional error localization.
+- Parse `Retry-After` once as bounded ASCII seconds and ignore invalid values without changing 429 classification.
 
 ### Compatibility
 

@@ -39,6 +39,12 @@ from .models import EvidenceState, LicenseDetectionState, RepositoryData
 
 API_ORIGIN = "https://api.github.com"
 _NOT_FOUND = object()
+# Retry-After is surfaced as a JSON integer. The conventional maximum for
+# integers safely represented by IEEE-754 keeps values exact for common JSON
+# consumers while bounding parsing to 16 ASCII digits without inventing a
+# GitHub protocol limit.
+_MAX_RETRY_AFTER_SECONDS = (1 << 53) - 1
+_MAX_RETRY_AFTER_DIGITS = 16
 _RATE_LIMIT_MESSAGE_PATTERNS = (
     re.compile(
         r"api rate limit (?:has been )?(?:exceeded|triggered)"
@@ -94,6 +100,7 @@ class GitHubClient:
         except urllib.error.HTTPError as exc:
             headers = exc.headers or {}
             remaining = headers.get("X-RateLimit-Remaining")
+            retry_after = _parse_retry_after_header(headers.get("Retry-After"))
             if exc.code == 404 and optional:
                 return _NOT_FOUND
             if exc.code in {404, 409} and contents:
@@ -109,8 +116,8 @@ class GitHubClient:
                     "Repository not found. It may not exist, may be private, or you may not have access.",
                     _http_status=exc.code,
                 ) from exc
-            if _is_rate_limit_error(exc, headers, remaining):
-                message, details = _rate_limit_error(headers)
+            if _is_rate_limit_error(exc, remaining, retry_after):
+                message, details = _rate_limit_error(headers, retry_after)
                 raise GitHubError(
                     ErrorCode.GITHUB_RATE_LIMIT,
                     message,
@@ -314,7 +321,10 @@ class GitHubClient:
         return evidence, paths
 
 
-def _rate_limit_error(headers: Any) -> tuple[str, dict[str, Any]]:
+def _rate_limit_error(
+    headers: Any,
+    retry_after: int | None,
+) -> tuple[str, dict[str, Any]]:
     reset_text = "Unknown"
     raw_reset = headers.get("X-RateLimit-Reset")
     if raw_reset:
@@ -324,8 +334,11 @@ def _rate_limit_error(headers: Any) -> tuple[str, dict[str, Any]]:
             ).astimezone().isoformat(sep=" ", timespec="seconds")
         except (ValueError, TypeError, OSError):
             pass
-    retry_after = headers.get("Retry-After")
-    retry_line = f"\nGitHub also returned Retry-After: {retry_after} seconds.\n" if retry_after else ""
+    retry_line = (
+        f"\nGitHub also returned Retry-After: {retry_after} seconds.\n"
+        if retry_after is not None
+        else ""
+    )
     message = (
         "GitHub API rate limit exceeded.\n\n"
         f"The limit is expected to reset at:\n{reset_text}\n"
@@ -336,19 +349,23 @@ def _rate_limit_error(headers: Any) -> tuple[str, dict[str, Any]]:
     details: dict[str, Any] = {}
     if reset_text != "Unknown":
         details["reset_at"] = reset_text.replace(" ", "T", 1)
-    if retry_after:
-        details["retry_after_seconds"] = int(retry_after) if str(retry_after).isdigit() else retry_after
+    if retry_after is not None:
+        details["retry_after_seconds"] = retry_after
     return message, details
 
 
-def _is_rate_limit_error(exc: urllib.error.HTTPError, headers: Any, remaining: Any) -> bool:
+def _is_rate_limit_error(
+    exc: urllib.error.HTTPError,
+    remaining: Any,
+    retry_after: int | None,
+) -> bool:
     if exc.code == 429:
         return True
     if exc.code != 403:
         return False
     if _is_zero_header(remaining):
         return True
-    if _is_retry_after_header(headers.get("Retry-After")):
+    if retry_after is not None:
         return True
     try:
         raw = exc.read(65_537)
@@ -383,8 +400,20 @@ def _is_zero_header(value: Any) -> bool:
     return isinstance(value, str) and value.strip() == "0"
 
 
-def _is_retry_after_header(value: Any) -> bool:
-    return isinstance(value, str) and value.strip().isdigit()
+def _parse_retry_after_header(value: Any) -> int | None:
+    if type(value) is not str:
+        return None
+    normalized = value.strip(" \t")
+    if (
+        not 1 <= len(normalized) <= _MAX_RETRY_AFTER_DIGITS
+        or any(character < "0" or character > "9" for character in normalized)
+    ):
+        return None
+    try:
+        seconds = int(normalized)
+    except (ValueError, OverflowError):
+        return None
+    return seconds if seconds <= _MAX_RETRY_AFTER_SECONDS else None
 
 
 def _decode_readme(payload: Any) -> str | None:
