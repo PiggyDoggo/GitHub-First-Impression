@@ -2,6 +2,7 @@ import http.client
 import io
 import json
 import urllib.error
+from datetime import datetime, timezone
 from email.message import Message
 from unittest.mock import patch
 
@@ -52,7 +53,11 @@ def response(payload):
 def http_error(code, headers=None, payload=None):
     body = None if payload is None else io.BytesIO(json.dumps(payload).encode())
     return urllib.error.HTTPError(
-        f"{API_ORIGIN}/repos/acme/widget", code, "failure", headers or Message(), body
+        f"{API_ORIGIN}/repos/acme/widget",
+        code,
+        "failure",
+        http.client.HTTPMessage() if headers is None else headers,
+        body,
     )
 
 
@@ -276,6 +281,323 @@ def test_malformed_rate_limit_headers_do_not_crash_or_retry():
     assert caught.value.code == "github_rate_limit"
     assert caught.value.details == {}
     assert "Retry-After:" not in caught.value.message
+    assert mocked.call_count == 1
+
+
+_OUT_OF_RANGE_RESET = "9" * 100
+
+
+@pytest.mark.parametrize(
+    "status,retry_after,remaining,payload,expected_code,expected_retry_after",
+    [
+        pytest.param(429, "60", None, None, "github_rate_limit", 60, id="429-valid-retry"),
+        pytest.param(429, "²", None, None, "github_rate_limit", None, id="429-invalid-retry"),
+        pytest.param(403, "60", None, None, "github_rate_limit", 60, id="403-valid-retry"),
+        pytest.param(403, "²", "0", None, "github_rate_limit", None, id="403-remaining"),
+        pytest.param(
+            403,
+            "²",
+            None,
+            {"message": "You have exceeded a secondary rate limit."},
+            "github_rate_limit",
+            None,
+            id="403-message",
+        ),
+        pytest.param(
+            403,
+            None,
+            None,
+            {"message": "Resource not accessible by integration"},
+            "github_api_error",
+            None,
+            id="403-reset-only",
+        ),
+    ],
+)
+def test_out_of_range_reset_cannot_override_rate_limit_classification(
+    status,
+    retry_after,
+    remaining,
+    payload,
+    expected_code,
+    expected_retry_after,
+):
+    headers = http.client.HTTPMessage()
+    headers["X-RateLimit-Reset"] = _OUT_OF_RANGE_RESET
+    if retry_after is not None:
+        headers["Retry-After"] = retry_after
+    if remaining is not None:
+        headers["X-RateLimit-Remaining"] = remaining
+    with patch("urllib.request.urlopen", side_effect=http_error(status, headers, payload)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert isinstance(headers, http.client.HTTPMessage)
+    assert caught.value.code == expected_code
+    assert caught.value.retryable is (expected_code == "github_rate_limit")
+    assert caught.value._http_status == status
+    expected_details = (
+        {"retry_after_seconds": expected_retry_after}
+        if expected_retry_after is not None
+        else {}
+    )
+    assert caught.value.details == expected_details
+    assert "reset_at" not in caught.value.details
+    assert _OUT_OF_RANGE_RESET not in caught.value.message
+    if expected_code == "github_rate_limit":
+        assert "expected to reset at:\nUnknown" in caught.value.message
+        if expected_retry_after is None:
+            assert "Retry-After:" not in caught.value.message
+        else:
+            assert f"Retry-After: {expected_retry_after} seconds" in caught.value.message
+    assert mocked.call_count == 1
+
+
+@pytest.mark.parametrize("status", [403, 429])
+@pytest.mark.parametrize(
+    "reset",
+    [
+        pytest.param("", id="empty"),
+        pytest.param(" ", id="sp-only"),
+        pytest.param("\t", id="htab-only"),
+        pytest.param("²", id="superscript"),
+        pytest.param("１２３", id="fullwidth"),
+        pytest.param("١٢٣", id="arabic-indic"),
+        pytest.param("１２3", id="mixed-unicode"),
+        pytest.param("+1", id="plus"),
+        pytest.param("-1", id="minus"),
+        pytest.param("1.0", id="decimal"),
+        pytest.param("1e9", id="exponent"),
+        pytest.param("1_000", id="underscore"),
+        pytest.param("0x10", id="hex"),
+        pytest.param("1 2", id="embedded-space"),
+        pytest.param("12seconds", id="suffix"),
+        pytest.param(_OUT_OF_RANGE_RESET, id="100-digits"),
+        pytest.param("9" * 4300, id="4300-digits"),
+        pytest.param("9" * 4301, id="4301-digits"),
+        pytest.param("9" * 16, id="length-boundary-out-of-platform-range"),
+        pytest.param("9" * 17, id="length-boundary-plus-one"),
+        pytest.param("00000001785741625", id="17-digit-leading-zero"),
+        pytest.param("1\n", id="lf"),
+        pytest.param("\r1", id="cr"),
+        pytest.param("1\r\n", id="crlf"),
+        pytest.param("1\x00", id="nul"),
+        pytest.param("\x071", id="bel"),
+        pytest.param("1\x1f", id="unit-separator"),
+        pytest.param("1\x7f", id="del"),
+        pytest.param("\v1", id="vertical-tab"),
+        pytest.param("\f1", id="form-feed"),
+        pytest.param("\u00a01\u00a0", id="nbsp"),
+        pytest.param("\u20031\u2003", id="em-space"),
+    ],
+)
+def test_untrusted_reset_strings_are_ignored_without_losing_other_evidence(status, reset):
+    headers = http.client.HTTPMessage()
+    headers["X-RateLimit-Reset"] = reset
+    headers["Retry-After"] = "60"
+    if status == 403:
+        headers["X-RateLimit-Remaining"] = "0"
+    with patch("urllib.request.urlopen", side_effect=http_error(status, headers)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert isinstance(headers, http.client.HTTPMessage)
+    assert caught.value.code == "github_rate_limit"
+    assert caught.value.retryable is True
+    assert caught.value._http_status == status
+    assert caught.value.details == {"retry_after_seconds": 60}
+    assert "expected to reset at:\nUnknown" in caught.value.message
+    assert "Retry-After: 60 seconds" in caught.value.message
+    assert mocked.call_count == 1
+
+
+@pytest.mark.parametrize("status", [403, 429])
+@pytest.mark.parametrize(
+    "reset",
+    [
+        None,
+        True,
+        1,
+        1.0,
+        b"1",
+        ["1"],
+        {"epoch": 1},
+        object(),
+        ExplodingHeaderValue(),
+        ExplodingStringHeader("1785741625"),
+    ],
+)
+def test_non_string_reset_values_fail_closed(status, reset):
+    headers = http.client.HTTPMessage()
+    headers["X-RateLimit-Reset"] = reset
+    headers["Retry-After"] = "60"
+    if status == 403:
+        headers["X-RateLimit-Remaining"] = "0"
+    with patch("urllib.request.urlopen", side_effect=http_error(status, headers)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert caught.value.code == "github_rate_limit"
+    assert caught.value.retryable is True
+    assert caught.value._http_status == status
+    assert caught.value.details == {"retry_after_seconds": 60}
+    assert "expected to reset at:\nUnknown" in caught.value.message
+    assert mocked.call_count == 1
+
+
+@pytest.mark.parametrize("status", [403, 429])
+@pytest.mark.parametrize(
+    "raw, epoch",
+    [
+        ("0", 0),
+        ("1", 1),
+        ("1785741625", 1785741625),
+        ("1893456000", 1893456000),
+        (" \t1785741625\t ", 1785741625),
+        ("0000001785741625", 1785741625),
+    ],
+)
+def test_valid_reset_preserves_existing_format_and_retry_after(status, raw, epoch):
+    headers = http.client.HTTPMessage()
+    headers["x-RaTeLiMiT-rEsEt"] = raw
+    headers["Retry-After"] = "60"
+    with patch("urllib.request.urlopen", side_effect=http_error(status, headers)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert caught.value.code == "github_rate_limit"
+    assert caught.value.retryable is True
+    assert caught.value._http_status == status
+    assert caught.value.details["retry_after_seconds"] == 60
+    reset_at = caught.value.details["reset_at"]
+    parsed = datetime.fromisoformat(reset_at)
+    assert parsed.tzinfo is not None
+    assert parsed.astimezone(timezone.utc) == datetime.fromtimestamp(epoch, timezone.utc)
+    assert reset_at.replace("T", " ", 1) in caught.value.message
+    assert "Retry-After: 60 seconds" in caught.value.message
+    assert mocked.call_count == 1
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_valid_reset_survives_malformed_retry_after(status):
+    headers = http.client.HTTPMessage()
+    headers["X-RateLimit-Reset"] = "1785741625"
+    headers["Retry-After"] = "²"
+    if status == 403:
+        headers["X-RateLimit-Remaining"] = "0"
+    with patch("urllib.request.urlopen", side_effect=http_error(status, headers)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert caught.value.code == "github_rate_limit"
+    assert caught.value.retryable is True
+    assert caught.value._http_status == status
+    assert set(caught.value.details) == {"reset_at"}
+    assert "Retry-After:" not in caught.value.message
+    assert mocked.call_count == 1
+
+
+@pytest.mark.parametrize("reset", ["1785741625", "²", _OUT_OF_RANGE_RESET])
+def test_reset_values_do_not_reclassify_http_401(reset):
+    headers = http.client.HTTPMessage()
+    headers["X-RateLimit-Reset"] = reset
+    headers["X-RateLimit-Remaining"] = "0"
+    headers["Retry-After"] = "60"
+    payload = {"message": "You have exceeded a secondary rate limit."}
+    with patch("urllib.request.urlopen", side_effect=http_error(401, headers, payload)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert caught.value.code == "github_authentication_failed"
+    assert caught.value.retryable is False
+    assert caught.value._http_status == 401
+    assert caught.value.details == {}
+    assert mocked.call_count == 1
+
+
+@pytest.mark.parametrize("reset", ["1785741625", "²", _OUT_OF_RANGE_RESET])
+def test_reset_alone_is_not_403_rate_limit_evidence(reset):
+    headers = http.client.HTTPMessage()
+    headers["X-RateLimit-Reset"] = reset
+    payload = {"message": "Resource not accessible by integration"}
+    with patch("urllib.request.urlopen", side_effect=http_error(403, headers, payload)) as mocked:
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert caught.value.code == "github_api_error"
+    assert caught.value.retryable is False
+    assert caught.value._http_status == 403
+    assert caught.value.details == {}
+    assert mocked.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "platform_error",
+    [
+        ValueError("invalid timestamp"),
+        TypeError("invalid timestamp type"),
+        OSError("platform timestamp failure"),
+        OverflowError("timestamp out of range"),
+    ],
+)
+def test_reset_platform_failures_cannot_override_rate_limit(platform_error):
+    headers = http.client.HTTPMessage()
+    headers["X-RateLimit-Reset"] = "1785741625"
+    headers["Retry-After"] = "60"
+    with (
+        patch("github_first_impression.github_client.datetime") as mocked_datetime,
+        patch("urllib.request.urlopen", side_effect=http_error(429, headers)) as mocked,
+    ):
+        mocked_datetime.fromtimestamp.side_effect = platform_error
+        with pytest.raises(GitHubError) as caught:
+            GitHubClient()._get("/repos/acme/widget")
+    assert caught.value.code == "github_rate_limit"
+    assert caught.value.retryable is True
+    assert caught.value._http_status == 429
+    assert caught.value.details == {"retry_after_seconds": 60}
+    assert "expected to reset at:\nUnknown" in caught.value.message
+    assert mocked.call_count == 1
+
+
+@pytest.mark.parametrize("retry_after, expected_details", [
+    ("60", {"retry_after_seconds": 60}),
+    ("²", {}),
+])
+def test_out_of_range_reset_keeps_429_public_error_contract(
+    retry_after, expected_details, capsys,
+):
+    headers = http.client.HTTPMessage()
+    headers["X-RateLimit-Reset"] = _OUT_OF_RANGE_RESET
+    headers["Retry-After"] = retry_after
+    with patch("urllib.request.urlopen", side_effect=http_error(429, headers)) as mocked:
+        code = cli.main([
+            "https://github.com/acme/widget", "--format", "json", "--fail-under", "100",
+        ])
+    document = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert document["error"] == {
+        "code": "github_rate_limit",
+        "message": "GitHub API rate limit exceeded.",
+        "retryable": True,
+        "details": expected_details,
+    }
+    assert document["result"]["score"] is None
+    assert document["result"]["grade"] is None
+    assert "http_status" not in json.dumps(document)
+    assert mocked.call_count == 1
+
+
+def test_valid_reset_and_retry_after_keep_429_public_error_details(capsys):
+    epoch = 1785741625
+    headers = http.client.HTTPMessage()
+    headers["X-RateLimit-Reset"] = str(epoch)
+    headers["Retry-After"] = "60"
+    with patch("urllib.request.urlopen", side_effect=http_error(429, headers)) as mocked:
+        code = cli.main([
+            "https://github.com/acme/widget", "--format", "json", "--fail-under", "100",
+        ])
+    document = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert document["error"]["code"] == "github_rate_limit"
+    assert document["error"]["message"] == "GitHub API rate limit exceeded."
+    assert document["error"]["retryable"] is True
+    assert document["error"]["details"]["retry_after_seconds"] == 60
+    reset_at = datetime.fromisoformat(document["error"]["details"]["reset_at"])
+    assert reset_at.astimezone(timezone.utc) == datetime.fromtimestamp(epoch, timezone.utc)
+    assert "http_status" not in json.dumps(document)
     assert mocked.call_count == 1
 
 

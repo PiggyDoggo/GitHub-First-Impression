@@ -45,6 +45,9 @@ _NOT_FOUND = object()
 # GitHub protocol limit.
 _MAX_RETRY_AFTER_SECONDS = (1 << 53) - 1
 _MAX_RETRY_AFTER_DIGITS = 16
+# A 16-digit bound comfortably includes normal Unix epoch values while keeping
+# untrusted reset parsing independent of Python's integer-string digit limit.
+_MAX_RATE_LIMIT_RESET_DIGITS = 16
 _RATE_LIMIT_MESSAGE_PATTERNS = (
     re.compile(
         r"api rate limit (?:has been )?(?:exceeded|triggered)"
@@ -325,15 +328,10 @@ def _rate_limit_error(
     headers: Any,
     retry_after: int | None,
 ) -> tuple[str, dict[str, Any]]:
-    reset_text = "Unknown"
-    raw_reset = headers.get("X-RateLimit-Reset")
-    if raw_reset:
-        try:
-            reset_text = datetime.fromtimestamp(
-                int(raw_reset), tz=timezone.utc
-            ).astimezone().isoformat(sep=" ", timespec="seconds")
-        except (ValueError, TypeError, OSError):
-            pass
+    reset_text = (
+        _format_rate_limit_reset_header(headers.get("X-RateLimit-Reset"))
+        or "Unknown"
+    )
     retry_line = (
         f"\nGitHub also returned Retry-After: {retry_after} seconds.\n"
         if retry_after is not None
@@ -398,6 +396,23 @@ def _is_localizable_contents_error(error: GitHubError) -> bool:
 
 def _is_zero_header(value: Any) -> bool:
     return isinstance(value, str) and value.strip() == "0"
+
+
+def _format_rate_limit_reset_header(value: Any) -> str | None:
+    if type(value) is not str:
+        return None
+    normalized = value.strip(" \t")
+    if (
+        not 1 <= len(normalized) <= _MAX_RATE_LIMIT_RESET_DIGITS
+        or any(character < "0" or character > "9" for character in normalized)
+    ):
+        return None
+    try:
+        return datetime.fromtimestamp(
+            int(normalized), tz=timezone.utc
+        ).astimezone().isoformat(sep=" ", timespec="seconds")
+    except (ValueError, TypeError, OSError, OverflowError):
+        return None
 
 
 def _parse_retry_after_header(value: Any) -> int | None:
